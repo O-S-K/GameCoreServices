@@ -1,0 +1,16 @@
+{
+  "name": "GameCore.Services.UnityIap",
+  "rootNamespace": "GameCore.Services.UnityIap",
+  "references": ["GameCore.Services", "GameCore.Core", "UniTask", "Unity.Purchasing"],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": ["GAMECORE_SDK_UNITY_IAP"],
+  "versionDefines": [
+    { "name": "com.unity.purchasing", "expression": "5.0.0", "define": "GAMECORE_SDK_UNITY_IAP" }
+  ],
+  "noEngineReferences": false
+}

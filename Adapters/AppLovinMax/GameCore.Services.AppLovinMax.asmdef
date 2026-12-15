@@ -1,0 +1,14 @@
+{
+  "name": "GameCore.Services.AppLovinMax",
+  "rootNamespace": "GameCore.Services.AppLovinMax",
+  "references": ["GameCore.Services", "GameCore.Core", "UniTask", "MaxSdk.Scripts"],
+  "includePlatforms": ["Android", "Editor", "iOS"],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": ["GAMECORE_SDK_MAX"],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

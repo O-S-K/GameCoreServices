@@ -1,0 +1,14 @@
+{
+  "name": "GameCore.Services.Tests",
+  "rootNamespace": "GameCore.Services.Tests",
+  "references": ["UnityEngine.TestRunner", "UnityEditor.TestRunner", "GameCore.Services", "GameCore.Services.Editor", "GameCore.Core", "GameCore.Modules", "UniTask"],
+  "includePlatforms": ["Editor"],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": true,
+  "precompiledReferences": ["nunit.framework.dll"],
+  "autoReferenced": false,
+  "defineConstraints": ["UNITY_INCLUDE_TESTS"],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

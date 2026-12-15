@@ -1,0 +1,14 @@
+{
+  "name": "GameCore.Services.AppsFlyer",
+  "rootNamespace": "GameCore.Services.AppsFlyerAdapters",
+  "references": ["GameCore.Services", "GameCore.Core", "UniTask", "AppsFlyer"],
+  "includePlatforms": ["Android", "Editor", "iOS"],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": ["GAMECORE_SDK_APPSFLYER"],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

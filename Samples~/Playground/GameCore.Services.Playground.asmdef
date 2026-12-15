@@ -1,0 +1,14 @@
+{
+  "name": "GameCore.Services.Playground",
+  "rootNamespace": "GameCore.Services.Samples",
+  "references": ["GameCore.Services", "GameCore.Core", "UniTask"],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

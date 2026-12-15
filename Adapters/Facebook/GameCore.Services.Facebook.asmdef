@@ -1,0 +1,14 @@
+{
+  "name": "GameCore.Services.Facebook",
+  "rootNamespace": "GameCore.Services.FacebookSdk",
+  "references": ["GameCore.Services", "GameCore.Services.AppleTracking", "GameCore.Core", "UniTask"],
+  "includePlatforms": ["Android", "Editor", "iOS"],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": ["GAMECORE_SDK_FACEBOOK"],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

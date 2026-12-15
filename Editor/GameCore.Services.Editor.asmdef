@@ -1,0 +1,14 @@
+{
+  "name": "GameCore.Services.Editor",
+  "rootNamespace": "GameCore.Services.Editor",
+  "references": ["GameCore.Services", "GameCore.Services.AppleTracking"],
+  "includePlatforms": ["Editor"],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}
