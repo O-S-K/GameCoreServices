@@ -5,7 +5,7 @@
 Consent, ads, in-app purchases, offers, remote config, analytics, crash reporting and live operations for games built on [GameCoreFramework](https://github.com/O-S-K/GameCoreFramework).
 Game code talks to one set of interfaces; each SDK sits behind a small adapter, so changing the ads network does not touch the game.
 
-> **Status: 0.2.0.** Adapters: Google UMP, AdMob, AppLovin MAX, Unity IAP 5, Firebase (Analytics, Crashlytics, Remote Config), AppsFlyer, Facebook, TikTok, Google Play Review, Unity Mobile Notifications.
+> **Status: 0.3.0.** Adapters: Google UMP, AdMob, AppLovin MAX, Unity IAP 5, Firebase (Analytics, Crashlytics, Remote Config), AppsFlyer, Facebook, TikTok, Google Play Review, Unity Mobile Notifications.
 > **Tried on one Android phone** (IL2CPP, arm64): AdMob with Google's test ads, Firebase Analytics and Remote Config; Crashlytics starts and records errors.
 > **Not tried on a device:** the European consent form, real purchases, MAX, AppsFlyer, Facebook, TikTok, the rating dialog and notifications. Nothing has been built for iOS.
 > In the Editor and in development builds, every SDK that is missing is simulated; in a release build it is simply off.
@@ -74,6 +74,9 @@ await ads.ShowInterstitialAsync("level_end"); // returns at once when a rule blo
   Remote config can replace them with one line: `ad_schedule` = `3:90:2;10:60:1` (from level : seconds : every n levels).
 - **Ad breaks:** for long levels, `Core.Get<IAdBreakService>().Start()` shows an interstitial every few minutes of play, always after a countdown.
   Set `Hold` during a boss fight. **Ad Break Countdown** shows the countdown on a label.
+- **Popups and banners:** the component **Hide Ads While Open** on a popup hides banners and native ads while it is open, and shows the same ads again afterwards.
+  In code: `using (ads.HideViewsWhile()) { ... }`. **Banner Area** makes room for the banner and can be its background; `ads.GetViewHeight(AdFormat.Banner)` is its height in pixels.
+- **Weak phones:** at 2200 MB of memory or less, full-screen ads are loaded one after the other. You can also switch formats off there. `ad_weak_device_ram` changes the limit remotely.
 - **Price floors (AdMob):** extra ad units with a high floor are tried first, then the normal one. MAX does this by itself.
 - **Ad Slot** is a component that keeps a native ad or rectangle over a UI element. `FullScreenNativeAd.ShowAsync("placement")` fills the screen with a native ad and a close button.
 - *Reward With Interstitial* gives the reward for an interstitial when no rewarded ad is ready. It is **off by default: AdMob and other networks forbid it** and can suspend the account.
@@ -155,7 +158,7 @@ Lookup order: fetched → cached from the last session → defaults in the setti
 after the time limit is used at the next launch, so values never change in the middle of a game.
 
 Keys read by the ads service: `ads_enabled`, `interstitial_interval`, `interstitial_start_level`, `interstitial_first_delay`,
-`app_open_on_resume`, `app_open_interval`, `ad_schedule`, `ad_break_enabled`, `ad_break_interval`, `ad_<placement>_enabled`.
+`app_open_on_resume`, `app_open_interval`, `ad_schedule`, `ad_events_detail`, `ad_weak_device_ram`, `ad_break_enabled`, `ad_break_interval`, `ad_<placement>_enabled`.
 
 ## Analytics and crash reports
 
@@ -163,11 +166,33 @@ Keys read by the ads service: `ads_enabled`, `interstitial_interval`, `interstit
 var analytics = Core.Get<IAnalyticsService>();
 analytics.LevelStart(5);
 analytics.LevelFail(5, seconds: 42f, reason: "no_hp");
+analytics.LevelComplete(6, seconds: 94.5f, stars: 3, ("score", 15400), ("boosters", 2));
+
+// Your own event: any parameters, text, numbers or true/false
+analytics.Log("boss_result", new EventParams
+{
+    ["boss"] = "golem",
+    ["win"] = false,
+    ["hp_percent"] = 18
+});
+
+// The same on one line, with less garbage: for events sent often during play
+analytics.Log("boss_result", ("boss", "golem"), ("win", false), ("hp_percent", 18));
+
 analytics.CurrencySpent("gold", 200, sink: "upgrade_gun", balance: save.Gold);
 
 Core.Get<ICrashService>().SetKey("level", "5");
 ```
 
+- **Parameters on every event:** set them once with `analytics.SetCommonParameter(("screen", "shop"))`. The package adds `player_level` and `session_no` by itself.
+- Sent by the package: `ad_show`, `ad_reward`, `ad_show_failed` (`ad_format`, `placement`, `reason`), `iap_start`, `iap_success`, `iap_fail` (`product`, `product_type`, `price`, `currency`, `reason`),
+  `offer_start`, `offer_purchase` (`offer`, `product`, `price`, `currency`, `discount`), `offer_expire`.
+- **Where ad revenue is lost:** `ad_loaded`, `ad_load_failed`, `ad_not_ready` (the player pressed the button, but no ad was there), `ad_view`, `ad_closed` (`watch_sec`, `rewarded`).
+  Switch them off with *Detailed Events* or the remote key `ad_events_detail`.
+- **User properties** set by the package: `active_days`, `ads_watched`, `rewarded_watched`, `iap_count`, `device_tier`, `session_count`, `days_since_install`, `install_date`. `IPlayerStats` gives the same numbers to the game.
+- **Install source:** with AppsFlyer, `IAttributionService.Data` holds network, campaign, ad group and creative. The other SDKs get them as `ua_network`, `ua_campaign`, `ua_adgroup`, `ua_creative`.
+- **Event routing:** on the *Rules* page, give an SDK only some events, e.g. AppsFlyer only `iap_*` and `level_10`. Ad revenue and purchases are set in the SDK's adapter instead.
+- In Google Analytics, parameters appear in reports only after you register them under **Admin > Custom definitions**. Realtime shows them without that.
 - Events sent before the SDKs are ready are queued. Without consent they are dropped.
 - Each provider declares what it wants (`Events`, `AdRevenue`, `Purchases`). Leave out what an SDK already reports by itself, or revenue is counted twice.
 - Warnings and errors from the GameCore log are added to crash reports as context.

@@ -6,7 +6,7 @@ Package `com.gamecore.services` (namespace `GameCore.Services`). Requires `com.g
 - Install `GameServicesInstaller` / `GameServicesInstallerBehaviour`, then run `GameServicesBoot.AddTo(pipeline)` on the loading screen.
 - Services: `IConsentService`, `IRemoteConfigService`, `IAnalyticsService`, `ICrashService`, `IAdsService`, `IIapService`,
   `IOfferService`, `IAdBreakService`, `IExperimentService`, `IRevenueTracker`, `ISessionService`, `IReviewService`, `IAppUpdateService`,
-  `INotificationService`, `IConnectivityService`.
+  `INotificationService`, `IConnectivityService`, `IPlayerStats`, `IAttributionService`.
 - Set the player level once, on `IAdsService.PlayerLevel`; offers and the rating prompt read it there. Call `LevelFinished()` after each level.
 - Never call an SDK from game code. Write or extend an adapter (`IAdsProvider`, `IIapProvider`, `IConsentProvider`, `IAnalyticsProvider`,
   `IRemoteConfigProvider`, `ICrashProvider`).
@@ -24,6 +24,8 @@ Package `com.gamecore.services` (namespace `GameCore.Services`). Requires `com.g
 ## Rules
 - Subscriptions: give the benefit while `IsSubscribed` is true, never from the delivery callback.
 - Defaults a game may replace are registered with `GameServicesInstaller.RegisterDefault`, not `replaceExisting: false`.
+- Firebase allows 25 own user properties. The package uses 12, plus one for each experiment: do not add more without need.
+- Never shrink or hide a close button, or make an ad clickable by force. Networks treat it as invalid traffic.
 - Never turn on `RewardWithInterstitial` or invent an original price for an offer.
 - Give a rewarded item only when `AdResult.Rewarded` is true.
 - Call `IIapService.SetDelivery` after the player's save is loaded. Return true only after the save was written, and store

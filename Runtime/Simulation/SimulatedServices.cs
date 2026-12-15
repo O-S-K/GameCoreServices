@@ -65,7 +65,7 @@ namespace GameCore.Services
         public UniTask<ConsentState> ShowPrivacyOptionsAsync(CancellationToken ct) => UniTask.FromResult(Accepted);
     }
 
-    internal sealed class SimulatedAdsProvider : IAdsProvider
+    internal sealed class SimulatedAdsProvider : IAdsProvider, IAdViewControl
     {
         private readonly bool[] _ready = new bool[AdFormats.Count];
         public event Action<AdRevenue> RevenuePaid;
@@ -95,6 +95,8 @@ namespace GameCore.Services
             return !SimulatedServices.AdsFailToLoad;
         }
         public void HideView(AdFormat format) { }
+        public void SetViewVisible(AdFormat format, bool visible) { }
+        public float GetViewHeight(AdFormat format) => UnityEngine.Screen.height * (format == AdFormat.Banner ? 0.07f : 0.3f);
     }
 
     internal sealed class SimulatedIapProvider : IIapProvider

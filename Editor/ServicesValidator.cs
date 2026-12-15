@@ -149,6 +149,14 @@ namespace GameCore.Services.Editor
                 foreach (string message in ExperimentProblems(settings.Revenue.Experiments[i])) add(ProblemLevel.Error, $"Experiment '{experiments[i]}': {message}", null);
             }
 
+            foreach (AnalyticsRoute route in settings.Analytics.Routes)
+            {
+                if (route == null) continue;
+                if (string.IsNullOrWhiteSpace(route.Provider)) add(ProblemLevel.Error, "An event route has no SDK name.", null);
+                else if (route.Mode == AnalyticsRouteMode.OnlyThese && route.Events.All(string.IsNullOrWhiteSpace))
+                    add(ProblemLevel.Error, $"The event route of '{route.Provider}' lists no events, so it receives none.", null);
+            }
+
             if (settings.Ads.RewardWithInterstitial)
                 add(ProblemLevel.Warning, "Rewards for interstitials are on. AdMob and other networks forbid this and can suspend the account.", null);
         }

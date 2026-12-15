@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0
+- Player numbers as user properties and `IPlayerStats`; install source from AppsFlyer (`IAttributionService`), not yet tried with a real AppsFlyer account.
+- Event routing: choose which events an analytics SDK receives.
+- Detailed ad events, on by default.
+- `HideViewsWhile`, `GetViewHeight` and the components *Hide Ads While Open* and *Banner Area*.
+- Phones with little memory load ads one by one and can skip formats; preload order.
+- Analytics: common parameters for every event, with `player_level` and `session_no` set by the package.
+- Analytics: parameters as a dictionary, `Log("level_result", new EventParams { ["level"] = 12 })`.
+- Analytics: short parameter form, `Log("level_result", ("level", 12), ("win", true))`. The standard events take extra parameters.
+- Purchase, offer and failed-ad events carry more parameters; new event `iap_success`.
+- `IAnalyticsService` and `IAdsService` have two new members each. `IAdsProvider` is unchanged; it may also implement `IAdViewControl`.
+
 ## 0.2.0
 ### Added
 - Control Panel and Hub page: setup check, placements, products, offers, experiments, remote config, rules and a live view.

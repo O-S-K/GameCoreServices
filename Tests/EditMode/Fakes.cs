@@ -86,11 +86,14 @@ namespace GameCore.Services.Tests
         {
             if (FailEvents) throw new InvalidOperationException("event");
             Events.Add(name);
+            Last[name] = string.Join(" ", parameters);
         }
+        public readonly Dictionary<string, string> Last = new();
         public void LogAdRevenue(in AdRevenue revenue) => Ads.Add(revenue);
         public void LogPurchase(in PurchaseRevenue purchase) => Purchases.Add(purchase);
         public void SetUserId(string userId) { }
-        public void SetUserProperty(string name, string value) { }
+        public readonly Dictionary<string, string> Properties = new();
+        public void SetUserProperty(string name, string value) => Properties[name] = value;
     }
 
     internal sealed class FakeAds : IAdsProvider

@@ -7,7 +7,7 @@ using UnityEngine;
 namespace GameCore.Services.AppLovinMax
 {
     /// <summary>MAX reports everything through static events with the ad unit id, so each request waits in a table by that id.</summary>
-    internal sealed class MaxProvider : IAdsProvider, IDisposable
+    internal sealed class MaxProvider : IAdsProvider, IAdViewControl, IDisposable
     {
         private const int RewardGraceMilliseconds = 500;
 
@@ -178,6 +178,35 @@ namespace GameCore.Services.AppLovinMax
             }
         }
 
+        public void SetViewVisible(AdFormat format, bool visible)
+        {
+            if (!visible) { HideView(format); return; }
+            string unit = _settings.Units.Get(format);
+            if (string.IsNullOrEmpty(unit) || !_createdViews.Contains(unit)) return;
+            if (format == AdFormat.Banner)
+            {
+                MaxSdk.StartBannerAutoRefresh(unit);
+                MaxSdk.ShowBanner(unit);
+            }
+            else
+            {
+                MaxSdk.StartMRecAutoRefresh(unit);
+                MaxSdk.ShowMRec(unit);
+            }
+        }
+
+        public float GetViewHeight(AdFormat format) =>
+            (format == AdFormat.Banner ? MaxSdkUtils.GetAdaptiveBannerHeight() : 250f) * ScreenPixelsPerDp();
+
+        // Games often render at a lower resolution than the display; the SDK works in display pixels.
+        private static float ScreenPixelsPerDp()
+        {
+            float scale = MaxSdkUtils.GetScreenDensity();
+            if (scale <= 0f) scale = 1f;
+            if (Screen.width > 0 && Display.main.systemWidth > 0) scale *= Screen.width / (float)Display.main.systemWidth;
+            return scale;
+        }
+
         private static MaxSdkBase.AdViewConfiguration ToConfiguration(AdFormat format, AdViewLayout layout, out bool atPoint, out Vector2 point)
         {
             point = default;
@@ -207,10 +236,7 @@ namespace GameCore.Services.AppLovinMax
         // Unity pixels from the bottom left -> density-independent pixels from the top left of the safe area.
         private static Vector2 ToDp(AdFormat format, Rect pixels)
         {
-            float scale = MaxSdkUtils.GetScreenDensity();
-            if (scale <= 0f) scale = 1f;
-            // Games often render at a lower resolution than the display; the SDK works in display pixels.
-            if (Screen.width > 0 && Display.main.systemWidth > 0) scale *= Screen.width / (float)Display.main.systemWidth;
+            float scale = ScreenPixelsPerDp();
             Rect safe = Screen.safeArea;
             var at = new Vector2((pixels.xMin - safe.xMin) / scale, (safe.yMax - pixels.yMax) / scale);
             if (format == AdFormat.MediumRectangle) // fixed 300x250: keep it centered on the element

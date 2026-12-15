@@ -59,6 +59,8 @@ namespace GameCore.Services
         public const string AppOpenInterval = "app_open_interval";
         /// <summary>Text form of the level rules, see <see cref="AdLevelRule.TryParse"/>.</summary>
         public const string AdSchedule = "ad_schedule";
+        public const string AdEventsDetail = "ad_events_detail";
+        public const string AdWeakDeviceRam = "ad_weak_device_ram";
         public const string AdBreakEnabled = "ad_break_enabled";
         public const string AdBreakInterval = "ad_break_interval";
         public static string ExperimentEnabled(string id) => $"exp_{id}_enabled";

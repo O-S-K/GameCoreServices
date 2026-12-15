@@ -11,11 +11,15 @@ namespace GameCore.Services
     /// </summary>
     public sealed class AdsService : IAdsService, IDisposable
     {
-        private sealed class View { public string Placement; public CancellationTokenSource Cts; public bool Visible; }
+        private sealed class View { public string Placement; public AdViewLayout Layout; public CancellationTokenSource Cts; public bool Visible; }
         private sealed class PlacementUse { public double LastShown; public int Count; }
 
         private readonly IAdsProvider _provider;
+        private readonly IAdViewControl _control;
+        private readonly int _memory;
         private readonly AdsConfig _config;
+        private int _viewsHidden;
+        private int _loadsRunning;
         private readonly IServicesClock _clock;
         private readonly IAdPauseHandler _pause;
         private readonly IRemoteConfigService _remote;
@@ -47,6 +51,7 @@ namespace GameCore.Services
             {
                 if (_playerLevel == value) return;
                 _playerLevel = value;
+                _analytics?.SetCommonParameter(new AnalyticsParam("player_level", value));
                 PlayerLevelChanged?.Invoke();
             }
         }
@@ -59,9 +64,11 @@ namespace GameCore.Services
         public event Action<AdRevenue> RevenuePaid;
 
         public AdsService(IAdsProvider provider, AdsConfig config, IServicesClock clock, IAdPauseHandler pause = null,
-            IRemoteConfigService remote = null, IAnalyticsService analytics = null, ILogService log = null)
+            IRemoteConfigService remote = null, IAnalyticsService analytics = null, ILogService log = null, int memoryMegabytes = 0)
         {
             _provider = provider;
+            _control = provider as IAdViewControl;
+            _memory = memoryMegabytes;
             _config = config ?? new AdsConfig();
             _clock = clock ?? throw new ArgumentNullException(nameof(clock));
             _pause = pause;
@@ -134,6 +141,7 @@ namespace GameCore.Services
             AdPlacement rule = _config.Find(placement);
             if (!GetBool(RemoteKeys.PlacementEnabled(placement), rule == null || rule.Enabled)) return AdBlockReason.Disabled;
             if (!Supports(format)) return AdBlockReason.Disabled;
+            if (IsOffOnThisDevice(format)) return AdBlockReason.WeakDevice;
             if (!format.IsFullScreen()) return AdBlockReason.None;
             if (IsShowing) return AdBlockReason.AnotherAdShowing;
 
@@ -212,6 +220,7 @@ namespace GameCore.Services
             if (reason != AdBlockReason.None)
             {
                 ServicesMonitor.Record(MonitorKind.Ads, $"{format} blocked", $"{placement}: {reason}", true);
+                if (reason == AdBlockReason.NotLoaded && DetailedEvents) LogEvent("ad_not_ready", format, placement);
                 return AdResult.Blocked(reason);
             }
 
@@ -221,6 +230,7 @@ namespace GameCore.Services
             _currentPlacement = placement;
             LogEvent("ad_show", format, placement);
             AdResult result;
+            double opened = _clock.Now;
             _pause?.Pause();
             try
             {
@@ -244,11 +254,13 @@ namespace GameCore.Services
                 use.Count++;
                 if (shown == AdFormat.Interstitial) _levelsSinceInterstitial = 0;
                 if (result.Rewarded) LogEvent("ad_reward", format, placement);
+                if (DetailedEvents) _analytics.Log("ad_closed", ("ad_format", Name(format)), ("placement", placement), ("watch_sec", Math.Round(_clock.Now - opened, 1)), ("rewarded", result.Rewarded));
             }
             else
             {
                 _log?.Warn($"{format} ad at '{placement}' failed: {result.Error}", "Services");
-                LogEvent("ad_show_failed", format, placement);
+                _analytics?.Log("ad_show_failed", new AnalyticsParam("ad_format", format.ToString().ToLowerInvariant()), new AnalyticsParam("placement", placement),
+                    new AnalyticsParam("reason", result.Error));
             }
 
             KeepLoaded(format);
@@ -265,13 +277,52 @@ namespace GameCore.Services
             WarnUnknown(placement);
             if (GetBlockReason(format, placement) != AdBlockReason.None) return false;
             HideView(format);
-            var view = new View { Placement = placement, Cts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token) };
+            var view = new View { Placement = placement, Layout = layout, Cts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token) };
             _views[(int)format] = view;
             KeepVisibleAsync(format, layout, view).Forget();
             return true;
         }
 
-        public bool IsViewVisible(AdFormat format) => _views[(int)format]?.Visible ?? false;
+        public bool IsViewVisible(AdFormat format) => _viewsHidden == 0 && (_views[(int)format]?.Visible ?? false);
+
+        public float GetViewHeight(AdFormat format)
+        {
+            if (!IsViewVisible(format) || _control == null) return 0f;
+            float height = 0f;
+            Guard(() => height = _control.GetViewHeight(format), $"{format} size");
+            return height;
+        }
+
+        public IDisposable HideViewsWhile()
+        {
+            if (_viewsHidden++ == 0) SetViewsVisible(false);
+            return new HiddenViews(this);
+        }
+
+        private sealed class HiddenViews : IDisposable
+        {
+            private AdsService _owner;
+            public HiddenViews(AdsService owner) => _owner = owner;
+            public void Dispose()
+            {
+                AdsService owner = _owner;
+                _owner = null;
+                if (owner == null || --owner._viewsHidden > 0 || owner._lifetime.IsCancellationRequested) return;
+                owner.SetViewsVisible(true);
+            }
+        }
+
+        private void SetViewsVisible(bool visible)
+        {
+            for (int i = 0; i < _views.Length; i++)
+            {
+                if (_views[i] == null || !_views[i].Visible) continue;
+                var format = (AdFormat)i;
+                if (_control != null) Guard(() => _control.SetViewVisible(format, visible), $"{format} visibility");
+                else if (!visible) Guard(() => _provider.HideView(format), $"{format} hide");
+                else ShowView(format, _views[i].Placement, _views[i].Layout); // this SDK has to load it again
+            }
+        }
 
         public void HideView(AdFormat format)
         {
@@ -294,6 +345,8 @@ namespace GameCore.Services
             {
                 for (int attempt = 0; !ct.IsCancellationRequested;)
                 {
+                    while (_viewsHidden > 0) await _clock.Delay(0.25f, ct);
+                    await UniTask.SwitchToMainThread();
                     bool shown = false;
                     try { shown = await _provider.ShowViewAsync(format, view.Placement, layout, ct); }
                     catch (Exception ex) when (!ct.IsCancellationRequested) { _log?.Warn($"{format} load failed: {ex.Message}", "Services"); }
@@ -304,7 +357,9 @@ namespace GameCore.Services
                     else
                     {
                         attempt = 0;
+                        if (!view.Visible && DetailedEvents) LogEvent("ad_view", format, view.Placement);
                         view.Visible = true;
+                        if (_viewsHidden > 0) SetViewsVisible(false); // a popup opened while it was loading
                         // Banners and rectangles are refreshed by the SDK; a native ad stays the same until it is replaced.
                         if (format != AdFormat.Native || _config.NativeRefreshSeconds <= 0f) return;
                         wait = _config.NativeRefreshSeconds;
@@ -318,10 +373,17 @@ namespace GameCore.Services
 
         private void KeepAllLoaded()
         {
+            for (int i = 0; i < _config.PreloadOrder.Count; i++)
+                if (_config.PreloadOrder[i].IsFullScreen()) KeepLoaded(_config.PreloadOrder[i]);
             KeepLoaded(AdFormat.Interstitial);
             KeepLoaded(AdFormat.Rewarded);
             KeepLoaded(AdFormat.AppOpen);
         }
+
+        private bool IsWeakDevice => _memory > 0 && _memory <= GetInt(RemoteKeys.AdWeakDeviceRam, _config.WeakDevice.MaxRamMegabytes);
+        private bool IsOffOnThisDevice(AdFormat format) => _config.WeakDevice.FormatsOff.Contains(format) && IsWeakDevice;
+        private bool DetailedEvents => _analytics != null && GetBool(RemoteKeys.AdEventsDetail, _config.DetailedEvents);
+        private static string Name(AdFormat format) => format.ToString().ToLowerInvariant();
 
         private bool Supports(AdFormat format)
         {
@@ -345,9 +407,28 @@ namespace GameCore.Services
             {
                 for (int attempt = 0; !loaded && ShouldLoad(format); attempt++)
                 {
+                    while (_loadsRunning > 0 && _config.WeakDevice.LoadOneByOne && IsWeakDevice)
+                    {
+                        await _clock.Delay(0.5f, ct);
+                        await UniTask.SwitchToMainThread();
+                    }
+                    double asked = _clock.Now;
+                    string error = "no ad";
+                    _loadsRunning++;
                     try { loaded = await LoadWithLimitAsync(format, ct); }
-                    catch (Exception ex) when (!ct.IsCancellationRequested) { _log?.Warn($"{format} load failed: {ex.Message}", "Services"); }
+                    catch (Exception ex) when (!ct.IsCancellationRequested)
+                    {
+                        error = ex.Message;
+                        _log?.Warn($"{format} load failed: {ex.Message}", "Services");
+                    }
+                    finally { _loadsRunning--; }
                     await UniTask.SwitchToMainThread();
+                    if (DetailedEvents)
+                    {
+                        if (loaded) _analytics.Log("ad_loaded", ("ad_format", Name(format)), ("load_sec", Math.Round(_clock.Now - asked, 1)), ("tries", attempt + 1));
+                        // Once per dry spell: an offline player would send the same event for hours.
+                        else if (attempt == 0) _analytics.Log("ad_load_failed", ("ad_format", Name(format)), ("reason", error));
+                    }
                     ServicesMonitor.Record(MonitorKind.Ads, loaded ? $"{format} loaded" : $"{format} not loaded", loaded ? null : $"next try in {RetryDelay(attempt):0}s", !loaded);
                     if (loaded) break;
                     await _clock.Delay(RetryDelay(attempt), ct);
@@ -375,7 +456,7 @@ namespace GameCore.Services
         }
 
         private bool ShouldLoad(AdFormat format) => IsInitialized && _consented && !_lifetime.IsCancellationRequested
-            && !(_noAds && format != AdFormat.Rewarded) && Supports(format) && !IsProviderReady(format);
+            && !(_noAds && format != AdFormat.Rewarded) && Supports(format) && !IsOffOnThisDevice(format) && !IsProviderReady(format);
 
         private float RetryDelay(int attempt) => Backoff.Seconds(attempt, _config.RetryInitialSeconds, _config.RetryMaxSeconds);
 

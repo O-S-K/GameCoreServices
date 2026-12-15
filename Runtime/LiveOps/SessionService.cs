@@ -123,6 +123,7 @@ namespace GameCore.Services
         {
             ServicesMonitor.Record(MonitorKind.LiveOps, "Session", $"#{SessionCount}, day {DaysSinceInstall}");
             if (_analytics == null) return;
+            _analytics.SetCommonParameter(new AnalyticsParam("session_no", SessionCount));
             _analytics.SetUserProperty("session_count", SessionCount.ToString(CultureInfo.InvariantCulture));
             _analytics.SetUserProperty("days_since_install", DaysSinceInstall.ToString(CultureInfo.InvariantCulture));
             _analytics.SetUserProperty("install_date", InstallDateUtc.ToString("yyyyMMdd", CultureInfo.InvariantCulture));

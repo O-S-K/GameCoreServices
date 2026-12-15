@@ -95,7 +95,9 @@ namespace GameCore.Services.FirebaseSdk
 
         public void LogPurchase(in PurchaseRevenue purchase) { }
         public void SetUserId(string userId) => FirebaseAnalytics.SetUserId(userId);
-        public void SetUserProperty(string name, string value) => FirebaseAnalytics.SetUserProperty(name, value);
+        // Firebase accepts at most 36 characters.
+        public void SetUserProperty(string name, string value) =>
+            FirebaseAnalytics.SetUserProperty(name, value != null && value.Length > 36 ? value.Substring(0, 36) : value);
 
         private static FirebaseConsent Granted(bool yes) => yes ? FirebaseConsent.Granted : FirebaseConsent.Denied;
     }

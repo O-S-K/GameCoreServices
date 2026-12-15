@@ -28,6 +28,7 @@ namespace GameCore.Services.Samples
         private IOfferService _offers;
         private IAdBreakService _breaks;
         private int _countdown;
+        private System.IDisposable _popup;
         private int _gems;
         private bool _busy;
         private bool _ready;
@@ -65,6 +66,7 @@ namespace GameCore.Services.Samples
             _remote = root.Resolve<IRemoteConfigService>();
             _analytics = root.Resolve<IAnalyticsService>();
             _crash = root.Resolve<ICrashService>();
+            _analytics.SetCommonParameter(("screen", "playground"));
             _offers = root.Resolve<IOfferService>();
             _breaks = root.Resolve<IAdBreakService>();
             _offers.Started += o => Print($"Offer started: {o.Id}");
@@ -108,6 +110,15 @@ namespace GameCore.Services.Samples
             if (GUILayout.Button($"App open  [{Reason(AdFormat.AppOpen, "app_start")}]")) Run(AppOpenAsync());
             GUILayout.BeginHorizontal();
             foreach (AdFormat view in Views) ViewToggle(view);
+            if (GUILayout.Toggle(_popup != null, " Popup open") != (_popup != null))
+            {
+                if (_popup == null) _popup = _ads.HideViewsWhile(); // hides the views above without loading them again
+                else
+                {
+                    _popup.Dispose();
+                    _popup = null;
+                }
+            }
             GUILayout.EndHorizontal();
             GUILayout.Space(6);
             GUILayout.BeginHorizontal();
@@ -134,8 +145,12 @@ namespace GameCore.Services.Samples
                 GUILayout.BeginHorizontal();
                 if (GUILayout.Button("Send test event"))
                 {
-                    _analytics.Log("playground_test", new AnalyticsParam("gems", _gems));
-                    Print("Event playground_test sent to analytics");
+                    _analytics.Log("playground_test", new EventParams
+                    {
+                        ["gems"] = _gems,
+                        ["source"] = "button"
+                    });
+                    Print("Event playground_test sent: gems, source + screen, player_level, session_no");
                 }
                 if (GUILayout.Button(_crash.IsActive ? "Report test error" : "Report test error [crash reports off]"))
                 {

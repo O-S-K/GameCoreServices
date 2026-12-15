@@ -52,7 +52,7 @@ namespace GameCore.Services
             {
                 var providers = s.ResolveAll<IAnalyticsProvider>();
                 if (providers.Count == 0 && simulate) providers = new IAnalyticsProvider[] { new LogAnalyticsProvider(Optional<ILogService>(s)) };
-                return new AnalyticsService(providers, Optional<ILogService>(s));
+                return new AnalyticsService(providers, Optional<ILogService>(s), settings.Analytics.Routes);
             });
 
             container.RegisterSingleton<ICrashService>(s => new CrashService(Optional<ICrashProvider>(s), Optional<ILogService>(s)));
@@ -60,7 +60,7 @@ namespace GameCore.Services
             container.RegisterSingleton<IAdsService>(s => new AdsService(
                 Optional<IAdsProvider>(s) ?? (simulate ? new SimulatedAdsProvider() : null), settings.Ads, s.Resolve<IServicesClock>(),
                 Optional<IAdPauseHandler>(s) ?? new AdPauseHandler(Optional<ITimeService>(s)),
-                s.Resolve<IRemoteConfigService>(), s.Resolve<IAnalyticsService>(), Optional<ILogService>(s)));
+                s.Resolve<IRemoteConfigService>(), s.Resolve<IAnalyticsService>(), Optional<ILogService>(s), SystemInfo.systemMemorySize));
 
             container.RegisterSingleton<IIapService>(s => new IapService(
                 Optional<IIapProvider>(s) ?? (simulate ? new SimulatedIapProvider() : null), settings.Products, s.Resolve<IServicesStore>(),
@@ -72,6 +72,7 @@ namespace GameCore.Services
             RevenueModule.Install(container, settings);
             OffersModule.Install(container, settings);
             LiveOpsModule.Install(container, settings);
+            PlayersModule.Install(container);
 
             container.RegisterSingleton<GameServicesBoot>(s => new GameServicesBoot(settings, s.Resolve<IConsentService>(),
                 s.Resolve<IRemoteConfigService>(), s.Resolve<IAnalyticsService>(), s.Resolve<ICrashService>(), s.Resolve<IAdsService>(),

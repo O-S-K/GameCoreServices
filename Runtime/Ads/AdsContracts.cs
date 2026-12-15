@@ -74,7 +74,9 @@ namespace GameCore.Services
         /// <summary>Switched off in settings or by remote config.</summary>
         Disabled,
         /// <summary>Nothing is loaded yet.</summary>
-        NotLoaded
+        NotLoaded,
+        /// <summary>This format is switched off on phones with little memory.</summary>
+        WeakDevice
     }
 
     public enum AdResultStatus : byte
@@ -190,7 +192,22 @@ namespace GameCore.Services
         bool ShowView(AdFormat format, string placement, AdViewLayout layout = default);
         /// <summary>The ad asked for with <see cref="ShowView"/> has loaded and is on the screen.</summary>
         bool IsViewVisible(AdFormat format);
+        /// <summary>Height in screen pixels, 0 while nothing is visible.</summary>
+        float GetViewHeight(AdFormat format);
         void HideView(AdFormat format);
+        /// <summary>
+        /// Hides banners, rectangles and native ads until the result is disposed, without throwing the loaded ads away. For
+        /// popups: the SDK draws those ads above all Unity UI. Several popups may overlap.
+        /// </summary>
+        IDisposable HideViewsWhile();
+    }
+
+    /// <summary>Optional, for an <see cref="IAdsProvider"/> that can hide a loaded view and tell its size.</summary>
+    public interface IAdViewControl
+    {
+        void SetViewVisible(AdFormat format, bool visible);
+        /// <summary>Screen pixels, 0 when unknown.</summary>
+        float GetViewHeight(AdFormat format);
     }
 
     public static class AdsShortcuts
@@ -219,6 +236,18 @@ namespace GameCore.Services
         [Min(0)] public int MaxPerSession;
     }
 
+    /// <summary>Phones with little memory are closed by the system when several ads are loaded next to the game.</summary>
+    [Serializable]
+    public sealed class WeakDeviceConfig
+    {
+        [Tooltip("Phones that report this much memory or less. A 2 GB phone reports about 1900, a 3 GB phone about 2800. 0 = off. Remote config: ad_weak_device_ram")]
+        [Min(0)] public int MaxRamMegabytes = 2200;
+        [Tooltip("Load one full-screen ad after the other instead of all at once.")]
+        public bool LoadOneByOne = true;
+        [Tooltip("Never loaded or shown on these phones, e.g. Native and MediumRectangle. This costs ad revenue, so compare crashes first.")]
+        public List<AdFormat> FormatsOff = new();
+    }
+
     [Serializable]
     public sealed class AdsConfig
     {
@@ -242,6 +271,11 @@ namespace GameCore.Services
         [Min(0)] public float AppOpenIntervalSeconds = 60f;
         [Tooltip("A visible native ad is replaced after this time. 0 = never.")]
         [Min(0)] public float NativeRefreshSeconds = 60f;
+        [Tooltip("Also send ad_loaded, ad_load_failed, ad_not_ready, ad_closed and ad_view to analytics, to see where ad revenue is lost. Remote config: ad_events_detail")]
+        public bool DetailedEvents = true;
+        [Tooltip("The first one is asked for first. Formats that are not listed follow.")]
+        public List<AdFormat> PreloadOrder = new() { AdFormat.Interstitial, AdFormat.Rewarded, AdFormat.AppOpen };
+        public WeakDeviceConfig WeakDevice = new();
         [Min(0.5f)] public float RetryInitialSeconds = 2f;
         [Min(1)] public float RetryMaxSeconds = 64f;
         public List<AdPlacement> Placements = new();

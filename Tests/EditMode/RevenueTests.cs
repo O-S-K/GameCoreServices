@@ -42,6 +42,93 @@ namespace GameCore.Services.Tests
             return task.GetAwaiter().GetResult();
         }
 
+        // ------------------------------------------------------------------------------------------ parameters
+
+        [Test]
+        public void CommonParametersAreAddedToEveryEvent()
+        {
+            _analytics.SetCommonParameter(new AnalyticsParam("screen", "home"));
+            _ads.PlayerLevel = 4;
+            _analytics.Log("open");
+            Assert.AreEqual("screen=home player_level=4", _events.Last["open"]);
+            _analytics.SetCommonParameter(new AnalyticsParam("screen", "shop"));
+            _analytics.Log("open", new AnalyticsParam("player_level", 9));
+            Assert.AreEqual("player_level=9 screen=shop", _events.Last["open"], "the event's own value wins");
+            _analytics.RemoveCommonParameter("screen");
+            _analytics.Log("open");
+            Assert.AreEqual("player_level=4", _events.Last["open"]);
+        }
+
+        [Test]
+        public void ShortFormKeepsEveryType()
+        {
+            _analytics.Log("a", ("text", "win"), ("int", 12), ("long", 5000000000L), ("float", 0.5f), ("double", 94.25), ("yes", true), ("no", false));
+            Assert.AreEqual("text=win int=12 long=5000000000 float=0.5 double=94.25 yes=1 no=0", _events.Last["a"]);
+            AnalyticsParam whole = ("n", 3), part = ("n", 3f);
+            Assert.AreEqual(AnalyticsValueKind.Integer, whole.Kind);
+            Assert.AreEqual(AnalyticsValueKind.Number, part.Kind);
+            _analytics.LevelComplete(12, 94.5f, 3, ("score", 15400), ("boosters", 2));
+            Assert.AreEqual("level=12 duration_sec=94.5 stars=3 score=15400 boosters=2", _events.Last["level_complete"]);
+            _analytics.LevelStart(12);
+            Assert.AreEqual("level=12 attempt=1", _events.Last["level_start"]);
+            _analytics.SetCommonParameter(("mode", "hard"));
+            _analytics.Log("b");
+            StringAssert.Contains("mode=hard", _events.Last["b"]);
+        }
+
+        [Test]
+        public void DictionaryForm()
+        {
+            _analytics.Log("stage_result", new EventParams
+            {
+                ["stage"] = 5,
+                ["win"] = true,
+                ["weapon"] = "shotgun",
+                ["accuracy"] = 0.5f,
+                ["format"] = AdFormat.Rewarded
+            });
+            Assert.AreEqual("stage=5 win=1 weapon=shotgun accuracy=0.5 format=Rewarded", _events.Last["stage_result"]);
+            _analytics.Log("plain", new Dictionary<string, object> { { "n", 5000000000L } });
+            Assert.AreEqual("n=5000000000", _events.Last["plain"]);
+
+            UnityEngine.TestTools.LogAssert.Expect(UnityEngine.LogType.Error, new System.Text.RegularExpressions.Regex("'list' is left out"));
+            UnityEngine.TestTools.LogAssert.Expect(UnityEngine.LogType.Error, new System.Text.RegularExpressions.Regex("'nothing' is left out, it is null"));
+            _analytics.Log("bad", new EventParams { ["ok"] = 1, ["list"] = new int[2], ["nothing"] = null });
+            Assert.AreEqual("ok=1", _events.Last["bad"], "the event itself is still sent");
+
+            _analytics.SetCommonParameters(new EventParams { ["mode"] = "hard", ["chapter"] = 2 });
+            _analytics.Log("empty");
+            Assert.AreEqual("mode=hard chapter=2", _events.Last["empty"]);
+        }
+
+        [Test]
+        public void QueuedEventsKeepTheValuesOfTheirMoment()
+        {
+            var events = new FakeAnalytics();
+            var service = new AnalyticsService(new[] { events });
+            service.SetCommonParameter(new AnalyticsParam("player_level", 1));
+            service.Log("start");
+            service.SetCommonParameter(new AnalyticsParam("player_level", 2));
+            service.InitializeAsync(FakeConsent.Yes).GetAwaiter().GetResult();
+            Assert.AreEqual("player_level=1", events.Last["start"]);
+        }
+
+        [Test]
+        public void PurchaseEventsCarryProductAndPrice()
+        {
+            var store = new FakeStore();
+            using var iap = new IapService(store, new[] { new IapProduct { Id = "gems", GooglePlayId = "com.x.gems", AppStoreId = "com.x.gems" } }, _store, _clock, null, _analytics);
+            iap.SetDelivery((_, _) => UniTask.FromResult(true));
+            iap.InitializeAsync().GetAwaiter().GetResult();
+            iap.PurchaseAsync("gems").Forget();
+            Assert.AreEqual("product=gems product_type=consumable price=1.99 currency=USD", _events.Last["iap_start"]);
+            store.Fail("com.x.gems", IapStatus.Cancelled);
+            StringAssert.EndsWith("reason=cancelled", _events.Last["iap_fail"]);
+            iap.PurchaseAsync("gems").Forget();
+            store.Send("com.x.gems", "t1");
+            StringAssert.StartsWith("product=gems", _events.Last["iap_success"]);
+        }
+
         // ------------------------------------------------------------------------------------------ slow SDKs
 
         [Test]

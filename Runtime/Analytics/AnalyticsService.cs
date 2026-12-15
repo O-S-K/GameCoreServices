@@ -27,15 +27,18 @@ namespace GameCore.Services
         }
 
         private readonly List<Slot> _slots = new(4);
+        private readonly List<AnalyticsParam> _common = new(8);
         private readonly CancellationTokenSource _lifetime = new();
         private readonly ILogService _log;
+        private readonly IReadOnlyList<AnalyticsRoute> _routes;
         private ConsentState _consent;
         private bool Allowed => _consent.AnalyticsAllowed;
         private bool _consentKnown;
 
-        public AnalyticsService(IReadOnlyList<IAnalyticsProvider> providers, ILogService log = null)
+        public AnalyticsService(IReadOnlyList<IAnalyticsProvider> providers, ILogService log = null, IReadOnlyList<AnalyticsRoute> routes = null)
         {
             _log = log;
+            _routes = routes ?? Array.Empty<AnalyticsRoute>();
             if (providers == null) return;
             for (int i = 0; i < providers.Count; i++)
                 if (providers[i] != null) _slots.Add(new Slot { Provider = providers[i] });
@@ -77,12 +80,46 @@ namespace GameCore.Services
                 _log?.Error($"Analytics event '{eventName}' ignored: use 1-{MaxNameLength} letters, digits or '_', starting with a letter.", "Services");
                 return;
             }
-            parameters ??= Array.Empty<AnalyticsParam>();
+            parameters = WithCommon(parameters ?? Array.Empty<AnalyticsParam>());
             if (parameters.Length > MaxParameters)
                 _log?.Warn($"Analytics event '{eventName}' has {parameters.Length} parameters; Firebase keeps {MaxParameters}.", "Services");
 
             if (ServicesMonitor.Enabled) ServicesMonitor.Record(MonitorKind.Analytics, eventName, string.Join(", ", parameters));
-            Send(p => { if ((p.Features & AnalyticsFeatures.Events) != 0) p.LogEvent(eventName, parameters); });
+            Send(p => { if ((p.Features & AnalyticsFeatures.Events) != 0 && IsRouted(p.Name, eventName)) p.LogEvent(eventName, parameters); });
+        }
+
+        private bool IsRouted(string provider, string eventName)
+        {
+            for (int i = 0; i < _routes.Count; i++)
+                if (string.Equals(_routes[i]?.Provider?.Trim(), provider, StringComparison.OrdinalIgnoreCase) && !_routes[i].Allows(eventName)) return false;
+            return true;
+        }
+
+        public void SetCommonParameter(AnalyticsParam parameter)
+        {
+            if (!IsValidName(parameter.Key))
+            {
+                _log?.Error($"Common analytics parameter '{parameter.Key}' ignored: use 1-{MaxNameLength} letters, digits or '_', starting with a letter.", "Services");
+                return;
+            }
+            RemoveCommonParameter(parameter.Key);
+            _common.Add(parameter);
+        }
+
+        public void RemoveCommonParameter(string key) => _common.RemoveAll(p => p.Key == key);
+
+        // Taken when the event happens: a queued event keeps the level it was logged at.
+        private AnalyticsParam[] WithCommon(AnalyticsParam[] own)
+        {
+            if (_common.Count == 0) return own;
+            var all = new List<AnalyticsParam>(own.Length + _common.Count);
+            all.AddRange(own);
+            for (int i = 0; i < _common.Count && all.Count < MaxParameters; i++)
+            {
+                string key = _common[i].Key;
+                if (!Array.Exists(own, p => p.Key == key)) all.Add(_common[i]);
+            }
+            return all.ToArray();
         }
 
         public void LogAdRevenue(in AdRevenue revenue)

@@ -1,6 +1,6 @@
 {
   "name": "com.gamecore.services",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "displayName": "GameCore Services",
   "description": "Monetization and live-ops services for GameCoreFramework games: consent, ads, purchases, subscriptions, offers, remote config, experiments, analytics, crash reporting, rating prompt, updates and notifications behind SDK-neutral interfaces, with simulated providers for the Editor.",
   "unity": "2022.3",

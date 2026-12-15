@@ -23,8 +23,15 @@ namespace GameCore.Services.AppsFlyerAdapters
         [Tooltip("Turn it off when you use AppsFlyer's Purchase Connector or server-to-server purchases.")]
         public bool SendPurchases = true;
 
-        public override void Install(ServiceContainer container) =>
-            container.RegisterCollectionItem<IAnalyticsProvider>(_ => new AppsFlyerProvider(this));
+        [Tooltip("Read which campaign brought the player. IAttributionService keeps it and adds it to the other analytics SDKs as ua_network, ua_campaign, ua_adgroup and ua_creative.")]
+        public bool ReadInstallSource = true;
+
+        public override void Install(ServiceContainer container)
+        {
+            container.RegisterSingleton<AppsFlyerProvider>(_ => new AppsFlyerProvider(this));
+            container.RegisterCollectionItem<IAnalyticsProvider>(s => s.Resolve<AppsFlyerProvider>());
+            container.RegisterSingleton<IAttributionSource>(s => s.Resolve<AppsFlyerProvider>());
+        }
 
         public override void Validate(List<ServicesProblem> problems)
         {
@@ -38,8 +45,10 @@ namespace GameCore.Services.AppsFlyerAdapters
         }
     }
 
-    internal sealed class AppsFlyerProvider : IAnalyticsProvider
+    internal sealed class AppsFlyerProvider : IAnalyticsProvider, IAttributionSource
     {
+        public event Action<AttributionData> Received;
+
         private readonly AppsFlyerAdapter _settings;
 
         public AppsFlyerProvider(AppsFlyerAdapter settings) => _settings = settings;
@@ -53,7 +62,10 @@ namespace GameCore.Services.AppsFlyerAdapters
         public UniTask InitializeAsync(ConsentState consent, CancellationToken ct)
         {
             if (string.IsNullOrWhiteSpace(_settings.DevKey)) throw new InvalidOperationException("The dev key is empty.");
-            AppsFlyer.initSDK(_settings.DevKey.Trim(), (_settings.IosAppId ?? "").Trim());
+            // The SDK sends its answers to a component by the name of its object.
+            AppsFlyerReceiver receiver = _settings.ReadInstallSource ? AppsFlyerReceiver.Create(data => Received?.Invoke(data)) : null;
+            AppsFlyer.initSDK(_settings.DevKey.Trim(), (_settings.IosAppId ?? "").Trim(), receiver);
+            if (receiver != null) AppsFlyer.getConversionData(receiver.name);
             SendConsent(consent); // must be known before the first session is sent
             AppsFlyer.startSDK();
             return UniTask.CompletedTask;

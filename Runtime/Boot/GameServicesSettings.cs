@@ -21,6 +21,7 @@ namespace GameCore.Services
         [Tooltip("The SDKs this game uses. Create them with Create > GameCore > Services.")]
         public List<ServicesAdapter> Adapters = new();
 
+        public AnalyticsConfig Analytics = new();
         public AdsConfig Ads = new();
         public RevenueConfig Revenue = new();
         public List<IapProduct> Products = new();

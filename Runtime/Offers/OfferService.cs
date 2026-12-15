@@ -171,8 +171,16 @@ namespace GameCore.Services
             Save();
             UpdateActive();
             ServicesMonitor.Record(MonitorKind.Iap, "Offer bought", offer.Id);
-            _analytics?.Log("offer_purchase", new AnalyticsParam("offer", offer.Id), new AnalyticsParam("product", offer.ProductId));
+            LogOffer("offer_purchase", offer);
             Raise(Purchased, bought);
+        }
+
+        private void LogOffer(string name, OfferDefinition offer)
+        {
+            if (_analytics == null) return;
+            TryGetPrices(offer.Id, out OfferPrices prices);
+            _analytics.Log(name, new AnalyticsParam("offer", offer.Id), new AnalyticsParam("product", offer.ProductId),
+                new AnalyticsParam("price", prices.Price.Amount), new AnalyticsParam("currency", prices.Price.Currency), new AnalyticsParam("discount", prices.DiscountPercent));
         }
 
         private State FindBought(string productId)
@@ -271,7 +279,7 @@ namespace GameCore.Services
             Save();
             UpdateActive();
             ServicesMonitor.Record(MonitorKind.Iap, "Offer started", $"{offer.Id}, {offer.DurationMinutes:0} min");
-            _analytics?.Log("offer_start", new AnalyticsParam("offer", offer.Id), new AnalyticsParam("product", offer.ProductId));
+            LogOffer("offer_start", offer);
             Raise(Started, ToOffer(offer, state));
         }
 

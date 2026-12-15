@@ -8,7 +8,7 @@ using UnityEngine;
 namespace GameCore.Services.Google
 {
     /// <summary>SDK callbacks arrive on a background thread: they only complete tasks here, Unity work happens after the switch back.</summary>
-    internal sealed class AdMobProvider : IAdsProvider, IDisposable
+    internal sealed class AdMobProvider : IAdsProvider, IAdViewControl, IDisposable
     {
         /// <summary>One loaded full-screen ad, the same for interstitial, rewarded and app open.</summary>
         private sealed class FullScreenAd
@@ -33,6 +33,7 @@ namespace GameCore.Services.Google
         private readonly AdMobAdapter _settings;
         private readonly Dictionary<AdFormat, FullScreenAd> _ready = new();
         private readonly Dictionary<AdFormat, Action> _views = new(); // visible format -> how to remove it
+        private readonly Dictionary<AdFormat, (Action<bool> SetVisible, Func<float> Height)> _controls = new();
 
         public event Action<AdRevenue> RevenuePaid;
 
@@ -164,6 +165,7 @@ namespace GameCore.Services.Google
             banner.OnBannerAdLoadFailed += error => loaded.TrySetResult(error?.GetMessage() ?? "Unknown error.");
             banner.OnAdPaid += value => Paid(format, value, "", unit);
             _views[format] = banner.Destroy;
+            _controls[format] = (visible => { if (visible) banner.Show(); else banner.Hide(); }, banner.GetHeightInPixels);
             var request = new AdRequest();
             AdPosition at = ToPosition(layout.Position, format);
             if (_settings.CollapsibleBanner && format == AdFormat.Banner && !layout.HasRect && (at == AdPosition.Top || at == AdPosition.Bottom))
@@ -184,6 +186,7 @@ namespace GameCore.Services.Google
             HideView(AdFormat.Native);
             NativeAdPreview preview = NativeAdPreview.Create(_settings.NativeStyle, layout);
             _views[AdFormat.Native] = () => { if (preview != null) UnityEngine.Object.Destroy(preview.gameObject); };
+            _controls[AdFormat.Native] = (visible => { if (preview != null) preview.gameObject.SetActive(visible); }, () => layout.HasRect ? layout.PixelRect.height : 0f);
             return UniTask.FromResult(true);
         }
 #else
@@ -217,13 +220,31 @@ namespace GameCore.Services.Google
             else ad.RenderTemplate(style, ToPosition(layout.Position, AdFormat.Native));
             ad.Show();
             _views[AdFormat.Native] = ad.Destroy;
+            _controls[AdFormat.Native] = (visible => { if (visible) ad.Show(); else ad.Hide(); }, ad.GetTemplateHeightInPixels);
             return true;
         }
 #endif
 
         public void HideView(AdFormat format)
         {
+            _controls.Remove(format);
             if (_views.Remove(format, out Action destroy)) destroy();
+        }
+
+        public void SetViewVisible(AdFormat format, bool visible)
+        {
+            if (_controls.TryGetValue(format, out var control)) control.SetVisible(visible);
+        }
+
+        // The SDK answers in display pixels; a game may render at a lower resolution.
+        public float GetViewHeight(AdFormat format)
+        {
+            if (!_controls.TryGetValue(format, out var control)) return 0f;
+#if UNITY_EDITOR
+            return control.Height();
+#else
+            return control.Height() * (Display.main.systemHeight > 0 ? Screen.height / (float)Display.main.systemHeight : 1f);
+#endif
         }
 
         private AdPosition ToPosition(AdViewPosition position, AdFormat format) => position switch

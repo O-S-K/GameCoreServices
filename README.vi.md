@@ -5,7 +5,7 @@
 Consent, quảng cáo, mua hàng trong game, gói ưu đãi, remote config, analytics, báo lỗi crash và vận hành cho game dùng [GameCoreFramework](https://github.com/O-S-K/GameCoreFramework).
 Code game chỉ gọi một bộ interface; mỗi SDK nằm sau một adapter nhỏ, nên đổi mạng quảng cáo không phải sửa game.
 
-> **Trạng thái: 0.2.0.** Đã có adapter: Google UMP, AdMob, AppLovin MAX, Unity IAP 5, Firebase (Analytics, Crashlytics, Remote Config), AppsFlyer, Facebook, TikTok, Google Play Review, Unity Mobile Notifications.
+> **Trạng thái: 0.3.0.** Đã có adapter: Google UMP, AdMob, AppLovin MAX, Unity IAP 5, Firebase (Analytics, Crashlytics, Remote Config), AppsFlyer, Facebook, TikTok, Google Play Review, Unity Mobile Notifications.
 > **Đã thử trên một điện thoại Android** (IL2CPP, arm64): AdMob với quảng cáo test của Google, Firebase Analytics và Remote Config; Crashlytics khởi động và ghi nhận lỗi.
 > **Chưa thử trên máy thật:** form consent châu Âu, mua hàng thật, MAX, AppsFlyer, Facebook, TikTok, hộp thoại đánh giá và thông báo. Chưa build bản iOS nào.
 > Trong Editor và Development build, SDK nào thiếu thì được giả lập; ở bản Release thì tính năng đó tắt.
@@ -74,6 +74,9 @@ await ads.ShowInterstitialAsync("level_end"); // bị luật chặn thì trả v
   Remote config thay được toàn bộ bằng một dòng: `ad_schedule` = `3:90:2;10:60:1` (từ level : số giây : cứ mấy level).
 - **Quảng cáo giữa trận:** với level dài, `Core.Get<IAdBreakService>().Start()` hiện interstitial sau mỗi vài phút chơi, luôn đếm ngược trước.
   Đặt `Hold` khi đánh boss. Component **Ad Break Countdown** hiện số đếm lên một label.
+- **Popup và banner:** gắn component **Hide Ads While Open** lên popup thì banner và native tự ẩn khi popup mở, đóng lại thì hiện đúng quảng cáo cũ, không phải tải lại.
+  Trong code: `using (ads.HideViewsWhile()) { ... }`. **Banner Area** chừa chỗ cho banner và làm được nền cho nó; `ads.GetViewHeight(AdFormat.Banner)` cho chiều cao tính bằng pixel.
+- **Máy yếu:** máy có RAM từ 2200 MB trở xuống sẽ tải quảng cáo toàn màn hình lần lượt từng cái. Có thể tắt hẳn vài loại trên các máy này. Đổi ngưỡng từ xa bằng `ad_weak_device_ram`.
 - **Giá sàn (AdMob):** các ad unit có giá sàn cao được thử trước, rồi mới tới unit thường. MAX tự làm việc này.
 - Component **Ad Slot** giữ quảng cáo native hoặc MREC trên một ô UI. `FullScreenNativeAd.ShowAsync("placement")` hiện native toàn màn hình kèm nút đóng.
 - *Reward With Interstitial* trả thưởng cho interstitial khi chưa có rewarded. **Mặc định tắt: AdMob và nhiều mạng khác cấm việc này** và có thể khoá tài khoản.
@@ -155,7 +158,7 @@ Thứ tự tìm giá trị: vừa tải → đã lưu từ phiên trước → m
 hơn giới hạn chờ sẽ dùng cho lần mở sau, nên giá trị không đổi giữa chừng khi đang chơi.
 
 Các key phần quảng cáo tự đọc: `ads_enabled`, `interstitial_interval`, `interstitial_start_level`, `interstitial_first_delay`,
-`app_open_on_resume`, `app_open_interval`, `ad_schedule`, `ad_break_enabled`, `ad_break_interval`, `ad_<placement>_enabled`.
+`app_open_on_resume`, `app_open_interval`, `ad_schedule`, `ad_events_detail`, `ad_weak_device_ram`, `ad_break_enabled`, `ad_break_interval`, `ad_<placement>_enabled`.
 
 ## Analytics và báo lỗi crash
 
@@ -163,11 +166,33 @@ Các key phần quảng cáo tự đọc: `ads_enabled`, `interstitial_interval`
 var analytics = Core.Get<IAnalyticsService>();
 analytics.LevelStart(5);
 analytics.LevelFail(5, seconds: 42f, reason: "no_hp");
+analytics.LevelComplete(6, seconds: 94.5f, stars: 3, ("score", 15400), ("boosters", 2));
+
+// Sự kiện riêng: tham số tuỳ ý, gồm chữ, số hoặc đúng/sai
+analytics.Log("boss_result", new EventParams
+{
+    ["boss"] = "golem",
+    ["win"] = false,
+    ["hp_percent"] = 18
+});
+
+// Viết một dòng, ít rác bộ nhớ hơn: dùng cho sự kiện gửi thường xuyên lúc đang chơi
+analytics.Log("boss_result", ("boss", "golem"), ("win", false), ("hp_percent", 18));
+
 analytics.CurrencySpent("gold", 200, sink: "upgrade_gun", balance: save.Gold);
 
 Core.Get<ICrashService>().SetKey("level", "5");
 ```
 
+- **Tham số gắn vào mọi sự kiện:** đặt một lần bằng `analytics.SetCommonParameter(("screen", "shop"))`. Package tự thêm `player_level` và `session_no`.
+- Package tự gửi: `ad_show`, `ad_reward`, `ad_show_failed` (`ad_format`, `placement`, `reason`), `iap_start`, `iap_success`, `iap_fail` (`product`, `product_type`, `price`, `currency`, `reason`),
+  `offer_start`, `offer_purchase` (`offer`, `product`, `price`, `currency`, `discount`), `offer_expire`.
+- **Mất doanh thu quảng cáo ở đâu:** `ad_loaded`, `ad_load_failed`, `ad_not_ready` (người chơi bấm nút mà chưa có quảng cáo), `ad_view`, `ad_closed` (`watch_sec`, `rewarded`).
+  Tắt bằng ô *Detailed Events* hoặc key từ xa `ad_events_detail`.
+- **Thuộc tính người chơi** do package tự đặt: `active_days`, `ads_watched`, `rewarded_watched`, `iap_count`, `device_tier`, `session_count`, `days_since_install`, `install_date`. Game đọc các số này qua `IPlayerStats`.
+- **Nguồn người chơi:** khi có AppsFlyer, `IAttributionService.Data` cho biết mạng quảng cáo, campaign, nhóm quảng cáo và creative. Các SDK khác nhận chúng dưới tên `ua_network`, `ua_campaign`, `ua_adgroup`, `ua_creative`.
+- **Chọn nơi nhận sự kiện:** ở trang *Rules*, cho một SDK chỉ nhận vài sự kiện, ví dụ AppsFlyer chỉ nhận `iap_*` và `level_10`. Doanh thu quảng cáo và mua hàng thì chỉnh trong adapter của SDK đó.
+- Trong Google Analytics, tham số chỉ vào báo cáo sau khi bạn khai báo ở **Admin > Custom definitions**. Trang Realtime thì xem được ngay.
 - Sự kiện gửi trước khi SDK sẵn sàng được xếp hàng chờ. Người chơi không đồng ý thì bị bỏ.
 - Mỗi provider khai báo muốn nhận gì (`Events`, `AdRevenue`, `Purchases`). Bỏ phần SDK đã tự gửi, nếu không doanh thu bị tính hai lần.
 - Cảnh báo và lỗi trong log GameCore được đính kèm vào báo cáo crash.

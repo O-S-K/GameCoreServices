@@ -189,13 +189,31 @@ namespace GameCore.Services
             var active = _active = new UniTaskCompletionSource<IapResult>();
             _activeProductId = productId;
             ServicesMonitor.Record(MonitorKind.Iap, "Purchase started", productId);
-            _analytics?.Log("iap_start", new AnalyticsParam("product", productId));
+            LogIap("iap_start", product);
             try { _provider.StartPurchase(product.StoreId); }
             catch (Exception ex) { Finish(productId, IapStatus.Failed, ex.Message); }
 
             // Cancelling stops the waiting only. A purchase that still goes through is delivered as usual.
             try { return await active.Task.AttachExternalCancellation(ct); }
             finally { if (_active == active) _active = null; }
+        }
+
+        // "price", not "value": Google Analytics counts "value" as revenue, and purchases are already reported on their own.
+        private void LogIap(string name, IapProduct product, params AnalyticsParam[] more)
+        {
+            if (_analytics == null) return;
+            var list = new List<AnalyticsParam>(4 + more.Length)
+            {
+                new("product", product.Id),
+                new("product_type", product.Type.ToString().ToLowerInvariant())
+            };
+            if (_provider.TryGetPrice(product.StoreId, out IapPrice price))
+            {
+                list.Add(new AnalyticsParam("price", price.Amount));
+                list.Add(new AnalyticsParam("currency", price.Currency));
+            }
+            list.AddRange(more);
+            _analytics.Log(name, list.ToArray());
         }
 
         public async UniTask<bool> RestoreAsync(CancellationToken ct = default)
@@ -220,7 +238,10 @@ namespace GameCore.Services
             string id = FindByStoreId(storeProductId)?.Id ?? storeProductId;
             ServicesMonitor.Record(MonitorKind.Iap, $"Purchase {status}", $"{id} {error}", status == IapStatus.Failed);
             if (status == IapStatus.Failed) _log?.Warn($"Purchase of '{id}' failed: {error}", "Services");
-            _analytics?.Log("iap_fail", new AnalyticsParam("product", id), new AnalyticsParam("reason", status.ToString().ToLowerInvariant()));
+            IapProduct failed = FindByStoreId(storeProductId);
+            var reason = new AnalyticsParam("reason", status.ToString().ToLowerInvariant());
+            if (failed != null) LogIap("iap_fail", failed, reason);
+            else _analytics?.Log("iap_fail", new AnalyticsParam("product", id), reason);
             Finish(id, status, error);
         });
 
@@ -305,6 +326,7 @@ namespace GameCore.Services
             {
                 _provider.TryGetPrice(product.StoreId, out IapPrice price);
                 _analytics?.LogPurchase(new PurchaseRevenue(product.Id, purchase.TransactionId, price.Amount, price.Currency));
+                LogIap("iap_success", product);
             }
             if (newlyOwned) Raise(() => OwnershipChanged?.Invoke());
             Raise(() => Delivered?.Invoke(purchase));
