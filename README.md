@@ -2,11 +2,12 @@
 
 **English** · [Tiếng Việt](README.vi.md)
 
-Consent, ads, in-app purchases, remote config, analytics and crash reporting for games built on [GameCoreFramework](https://github.com/O-S-K/GameCoreFramework).
+Consent, ads, in-app purchases, offers, remote config, analytics, crash reporting and live operations for games built on [GameCoreFramework](https://github.com/O-S-K/GameCoreFramework).
 Game code talks to one set of interfaces; each SDK sits behind a small adapter, so changing the ads network does not touch the game.
 
-> **Status: 0.1.0.** Adapters: Google UMP, AdMob, AppLovin MAX, Unity IAP 5, Firebase (Analytics, Crashlytics, Remote Config), AppsFlyer, Facebook, TikTok.
-> Not yet run on a real device.
+> **Status: 0.2.0.** Adapters: Google UMP, AdMob, AppLovin MAX, Unity IAP 5, Firebase (Analytics, Crashlytics, Remote Config), AppsFlyer, Facebook, TikTok, Google Play Review, Unity Mobile Notifications.
+> **Tried on one Android phone** (IL2CPP, arm64): AdMob with Google's test ads, Firebase Analytics and Remote Config; Crashlytics starts and records errors.
+> **Not tried on a device:** the European consent form, real purchases, MAX, AppsFlyer, Facebook, TikTok, the rating dialog and notifications. Nothing has been built for iOS.
 > In the Editor and in development builds, every SDK that is missing is simulated; in a release build it is simply off.
 
 ## Requirements
@@ -14,9 +15,9 @@ Game code talks to one set of interfaces; each SDK sits behind a small adapter, 
 - `com.gamecore.framework` 0.9.0 and UniTask
 
 ## Setup
-1. Create the settings: **Create > GameCore > Services > Game Services Settings** (also on the Hub page *Packages › Services*).
-2. Add **GameCore > Game Services Installer** next to your `AppBootstrapper` and assign the settings.
-3. Create an asset for each SDK you use (**Create > GameCore > Services > ...**) and add it to **Adapters** in the settings. See [SDK adapters](#sdk-adapters).
+1. Open **GameCore > Services > Control Panel** and click **Create settings and use the installed SDKs**. It also adds an adapter for each SDK it finds.
+2. Fill in the keys. The **Setup** page lists what is still missing and opens the right asset. See [SDK adapters](#sdk-adapters).
+3. Add **GameCore > Game Services Installer** next to your `AppBootstrapper` and assign the settings.
 4. Start the services on the loading screen:
 
 ```csharp
@@ -33,6 +34,20 @@ protected override async UniTask OnBootCompletedAsync(IServiceScope root, Cancel
 
 Startup order: **consent → remote config + analytics + crash reports → ads and store in the background**. Only the consent form can
 hold the loading screen; every SDK has a time limit.
+
+## Control Panel
+Also the **Services** page of the GameCore Hub.
+
+| Page | For |
+|---|---|
+| Setup | Installed SDKs, missing keys and other mistakes |
+| Placements, Products, Offers, Experiments | Tables with search, details and the code to copy |
+| Remote Config | Default values, and overrides while playing |
+| Rules | Ad pacing, ad breaks, revenue events, rating prompt, updates, notifications, connection |
+| Live | In Play Mode: why each ad is blocked, test buttons and the event log |
+
+A release build stops when the settings contain an error, such as a missing ad unit id. Development builds only log it.
+On a device, add **GameCore > Services Debug Panel** to a scene: it shows the same information in development builds and removes itself in release builds.
 
 ## Ads
 
@@ -55,8 +70,23 @@ await ads.ShowInterstitialAsync("level_end"); // returns at once when a rule blo
 - A format with an empty ad unit id is off.
 - Every call needs a placement id. Placements can have their own cooldown and session limit in the settings.
 - Interstitials respect an interval (rewarded ads count too), a start level and a delay at the beginning of the session.
+- **Pacing by level:** rules such as "from level 3: every 90 s and every 2nd level; from level 10: every 60 s". Call `ads.LevelFinished()` after each level.
+  Remote config can replace them with one line: `ad_schedule` = `3:90:2;10:60:1` (from level : seconds : every n levels).
+- **Ad breaks:** for long levels, `Core.Get<IAdBreakService>().Start()` shows an interstitial every few minutes of play, always after a countdown.
+  Set `Hold` during a boss fight. **Ad Break Countdown** shows the countdown on a label.
+- **Price floors (AdMob):** extra ad units with a high floor are tried first, then the normal one. MAX does this by itself.
+- **Ad Slot** is a component that keeps a native ad or rectangle over a UI element. `FullScreenNativeAd.ShowAsync("placement")` fills the screen with a native ad and a close button.
+- *Reward With Interstitial* gives the reward for an interstitial when no rewarded ad is ready. It is **off by default: AdMob and other networks forbid it** and can suspend the account.
 - Failed loads are retried after 2s, 4s, 8s... up to 64s.
 - Time and audio stop while an ad is open and return to their previous state, so an open pause menu stays paused.
+
+### Experiments
+An experiment splits the players into groups with different remote config values. A player keeps the group, and analytics receives it as the
+user property `exp_<id>`. `exp_<id>_enabled` = `false` stops it remotely.
+
+### Revenue events
+`IRevenueTracker` adds up the ad revenue of each player. It sends one event for each collected 0.01 USD and one for each milestone you define, so that campaigns
+can look for players with that value. Only revenue reported in USD is counted.
 
 ## In-app purchases
 
@@ -74,9 +104,46 @@ IapResult result = await Core.Get<IIapService>().PurchaseAsync("gems_100");
 
 - The store is told about the delivery only after your callback returned true. After a crash, the purchase comes back at the next launch.
 - **Keep the transaction id in the same save as the item**, as above. It closes the last gap: the app being killed right after your save.
-- Register an `IReceiptValidator` to check receipts. Prefer your server; a check on the device only stops simple cracks.
-- Products marked *Removes Ads* turn off interstitials and banners. Rewarded ads stay.
-- Subscriptions: purchases are delivered, but whether one is still active must come from the store or your server.
+- **Receipt check:** add the *Receipt Server* adapter with the address of your server. A sample Cloudflare Worker for Google Play and the App Store is in
+  [Docs~/receipt-server](Docs~/receipt-server/README.md); it has not been tested against the live stores. Without an answer, the purchase waits and is checked again later.
+- Products marked *Removes Ads* turn off interstitials and banners while they are owned or subscribed to. Rewarded ads stay.
+
+### Subscriptions
+```csharp
+if (iap.TryGetSubscription("vip", out IapSubscription vip)) Show(vip.ExpiresAtUtc, vip.IsFreeTrial, vip.IsCancelled);
+iap.SubscriptionChanged += id => RefreshVip(iap.IsSubscribed(id));
+```
+Give the benefit while `IsSubscribed` is true, not in the delivery callback. Offline, a subscription stays active until its end plus one day.
+On Google Play the end date is estimated on the device; use the receipt server when it must be exact.
+
+### Timed offers
+```csharp
+var offers = Core.Get<IOfferService>();
+if (offers.TryGetPrices("starter", out OfferPrices p))
+    Show(p.Price.PriceText, p.HasDiscount ? p.Original.PriceText : "", p.DiscountPercent, offers.GetTimeLeft("starter"));
+await offers.BuyAsync("starter");
+```
+Offers start at a level or with `TryStart`, end by themselves and come back after a cooldown. The crossed-out price is the price of another product that is
+really sold in the store, so the discount is never made up. Moving the device clock back does not extend an offer.
+
+## Live operations
+
+```csharp
+await Core.Get<IReviewService>().RequestAsync("level_10_won");          // asks only when the rules allow it
+
+var update = Core.Get<IAppUpdateService>();
+if (update.ShouldPrompt) ShowUpdatePopup(canClose: update.State != AppUpdateState.Required);
+
+await Core.Get<INotificationService>().RequestPermissionAsync();        // explain the benefit first
+Core.Get<IConnectivityService>().Changed += online => offlineIcon.SetActive(!online);
+int day = Core.Get<ISessionService>().DaysSinceInstall;
+```
+
+- **Updates** are controlled by remote config: versions below `update_min_version` must update, versions below `update_latest_version` are invited to.
+- **Notifications** are planned when the player leaves and cancelled on return. Write their texts on the *Rules* page.
+- **Connectivity** sends one small request to `gstatic.com` after startup. Set another address where Google is not reachable.
+- `review_enabled` and `notifications_enabled` switch those features off remotely.
+
 
 ## Remote config
 
@@ -88,7 +155,7 @@ Lookup order: fetched → cached from the last session → defaults in the setti
 after the time limit is used at the next launch, so values never change in the middle of a game.
 
 Keys read by the ads service: `ads_enabled`, `interstitial_interval`, `interstitial_start_level`, `interstitial_first_delay`,
-`app_open_on_resume`, `app_open_interval`, `ad_<placement>_enabled`.
+`app_open_on_resume`, `app_open_interval`, `ad_schedule`, `ad_break_enabled`, `ad_break_interval`, `ad_<placement>_enabled`.
 
 ## Analytics and crash reports
 
@@ -120,6 +187,9 @@ Install the SDK as its own documentation describes. The package finds it and com
 | AppsFlyer | 6.18.1 | Turn purchases off when you use the Purchase Connector |
 | Facebook | 19.0.1 | Ad revenue and purchases are off by default: Meta can log both by itself |
 | TikTok | 1.7.2 | Import the **TikTok Adapter** sample after the SDK. No ad revenue: TikTok documents its format only to partners. In the Editor events are only logged |
+| Google Play Review | 1.8.4 | The store decides whether the dialog appears. iOS needs no SDK |
+| Mobile Notifications | 2.5.0 (needs 2.1+) | Switch off *Request Authorization on App Launch* in Project Settings. The iOS part is not compiled yet |
+| Receipt Server | no SDK | The address must start with `https://` |
 | iOS Tracking Prompt | not built for iOS yet | No extra SDK. Write the message shown in the prompt; the build adds it to Info.plist |
 
 - Firebase and Facebook normally collect from the first second. Builds that contain their adapter have collection switched off until the player agreed.

@@ -11,7 +11,7 @@ namespace GameCore.Services
     /// </summary>
     public sealed class AdsService : IAdsService, IDisposable
     {
-        private sealed class View { public string Placement; public CancellationTokenSource Cts; }
+        private sealed class View { public string Placement; public CancellationTokenSource Cts; public bool Visible; }
         private sealed class PlacementUse { public double LastShown; public int Count; }
 
         private readonly IAdsProvider _provider;
@@ -26,6 +26,7 @@ namespace GameCore.Services
         private readonly Dictionary<string, PlacementUse> _use = new(StringComparer.Ordinal);
         private readonly HashSet<string> _unknown = new(StringComparer.Ordinal);
         private readonly bool[] _loading = new bool[AdFormats.Count];
+        private const float LoadLimitSeconds = 90f;
         private readonly View[] _views = new View[AdFormats.Count];
         private readonly double _sessionStart;
         private double _lastFullScreen = double.NegativeInfinity;
@@ -33,14 +34,29 @@ namespace GameCore.Services
         private bool _initializing;
         private bool _consented;
         private bool _noAds;
+        private int _levelsSinceInterstitial;
+        private string _scheduleText;
+        private readonly List<AdLevelRule> _remoteRules = new();
 
         public bool IsInitialized { get; private set; }
         public bool IsShowing { get; private set; }
-        public int PlayerLevel { get; set; }
+        public int PlayerLevel
+        {
+            get => _playerLevel;
+            set
+            {
+                if (_playerLevel == value) return;
+                _playerLevel = value;
+                PlayerLevelChanged?.Invoke();
+            }
+        }
+        public event Action PlayerLevelChanged;
+        private int _playerLevel;
         public bool HoldAppOpenOnResume { get; set; }
 
         public event Action<AdFormat> Loaded;
         public event Action<AdFormat, string, AdResult> Closed;
+        public event Action<AdRevenue> RevenuePaid;
 
         public AdsService(IAdsProvider provider, AdsConfig config, IServicesClock clock, IAdPauseHandler pause = null,
             IRemoteConfigService remote = null, IAnalyticsService analytics = null, ILogService log = null)
@@ -126,7 +142,10 @@ namespace GameCore.Services
             {
                 if (PlayerLevel < GetInt(RemoteKeys.InterstitialStartLevel, _config.InterstitialStartLevel)) return AdBlockReason.LevelTooLow;
                 if (now - _sessionStart < GetFloat(RemoteKeys.InterstitialFirstDelay, _config.FirstInterstitialDelaySeconds)) return AdBlockReason.Cooldown;
-                if (now - _lastFullScreen < GetFloat(RemoteKeys.InterstitialInterval, _config.InterstitialIntervalSeconds)) return AdBlockReason.Cooldown;
+                AdLevelRule level = AdLevelRule.Find(LevelRules, PlayerLevel);
+                float interval = level?.IntervalSeconds ?? GetFloat(RemoteKeys.InterstitialInterval, _config.InterstitialIntervalSeconds);
+                if (now - _lastFullScreen < interval) return AdBlockReason.Cooldown;
+                if (level != null && _levelsSinceInterstitial < level.EveryLevels) return AdBlockReason.MoreLevelsFirst;
             }
 
             if (format == AdFormat.AppOpen && now - _lastFullScreen < GetFloat(RemoteKeys.AppOpenInterval, _config.AppOpenIntervalSeconds))
@@ -141,8 +160,28 @@ namespace GameCore.Services
             if (IsProviderReady(format)) return AdBlockReason.None;
             // A loaded ad can expire while the game is open; without this the button would stay disabled forever.
             KeepLoaded(format);
-            return AdBlockReason.NotLoaded;
+            return UsesInterstitialInstead(format) ? AdBlockReason.None : AdBlockReason.NotLoaded;
         }
+
+        public void LevelFinished() => _levelsSinceInterstitial++;
+
+        private IReadOnlyList<AdLevelRule> LevelRules
+        {
+            get
+            {
+                string text = _remote?.GetString(RemoteKeys.AdSchedule, "") ?? "";
+                if (text != _scheduleText)
+                {
+                    _scheduleText = text;
+                    if (!AdLevelRule.TryParse(text, _remoteRules) && text.Length > 0)
+                        _log?.Warn($"Remote config '{RemoteKeys.AdSchedule}' cannot be read: '{text}'. Using the settings.", "Services");
+                }
+                return _remoteRules.Count > 0 ? _remoteRules : _config.LevelRules;
+            }
+        }
+
+        private bool UsesInterstitialInstead(AdFormat format) => format == AdFormat.Rewarded && _config.RewardWithInterstitial && !_noAds
+            && !IsProviderReady(AdFormat.Rewarded) && Supports(AdFormat.Interstitial) && IsProviderReady(AdFormat.Interstitial);
 
         public UniTask<AdResult> ShowInterstitialAsync(string placement, CancellationToken ct = default) => ShowAsync(AdFormat.Interstitial, placement, ct);
         public UniTask<AdResult> ShowRewardedAsync(string placement, CancellationToken ct = default) => ShowAsync(AdFormat.Rewarded, placement, ct);
@@ -170,8 +209,14 @@ namespace GameCore.Services
             WarnUnknown(placement);
 
             AdBlockReason reason = GetBlockReason(format, placement);
-            if (reason != AdBlockReason.None) return AdResult.Blocked(reason);
+            if (reason != AdBlockReason.None)
+            {
+                ServicesMonitor.Record(MonitorKind.Ads, $"{format} blocked", $"{placement}: {reason}", true);
+                return AdResult.Blocked(reason);
+            }
 
+            bool instead = UsesInterstitialInstead(format);
+            AdFormat shown = instead ? AdFormat.Interstitial : format;
             IsShowing = true;
             _currentPlacement = placement;
             LogEvent("ad_show", format, placement);
@@ -181,9 +226,9 @@ namespace GameCore.Services
             {
                 // An ad on screen cannot be cancelled: the caller's token must not cut off a reward that was earned.
                 // Only disposing the service stops the waiting, so the game is never left paused.
-                AdShowOutcome outcome = await _provider.ShowAsync(format, placement, _lifetime.Token).AttachExternalCancellation(_lifetime.Token);
+                AdShowOutcome outcome = await _provider.ShowAsync(shown, placement, _lifetime.Token).AttachExternalCancellation(_lifetime.Token);
                 result = outcome.WasShown
-                    ? AdResult.Shown(format == AdFormat.Rewarded && outcome.Rewarded)
+                    ? AdResult.Shown(instead || (format == AdFormat.Rewarded && outcome.Rewarded))
                     : AdResult.Failed(outcome.Error ?? "The ad did not open.");
             }
             catch (Exception ex) { result = AdResult.Failed(ex.Message); }
@@ -191,11 +236,13 @@ namespace GameCore.Services
             _pause?.Resume();
             IsShowing = false;
 
+            ServicesMonitor.Record(MonitorKind.Ads, $"{format} {result.Status}", $"{placement}{(result.Rewarded ? ", rewarded" : "")} {result.Error}", result.Status == AdResultStatus.Failed);
             if (result.Status == AdResultStatus.Shown)
             {
                 if (!_use.TryGetValue(placement, out var use)) _use[placement] = use = new PlacementUse();
                 use.LastShown = _lastFullScreen = _clock.Now;
                 use.Count++;
+                if (shown == AdFormat.Interstitial) _levelsSinceInterstitial = 0;
                 if (result.Rewarded) LogEvent("ad_reward", format, placement);
             }
             else
@@ -205,6 +252,7 @@ namespace GameCore.Services
             }
 
             KeepLoaded(format);
+            if (instead) KeepLoaded(shown);
             try { Closed?.Invoke(format, placement, result); }
             catch (Exception ex) { _log?.Error($"Ad listener failed: {ex}", "Services"); }
             return result;
@@ -222,6 +270,8 @@ namespace GameCore.Services
             KeepVisibleAsync(format, layout, view).Forget();
             return true;
         }
+
+        public bool IsViewVisible(AdFormat format) => _views[(int)format]?.Visible ?? false;
 
         public void HideView(AdFormat format)
         {
@@ -254,6 +304,7 @@ namespace GameCore.Services
                     else
                     {
                         attempt = 0;
+                        view.Visible = true;
                         // Banners and rectangles are refreshed by the SDK; a native ad stays the same until it is replaced.
                         if (format != AdFormat.Native || _config.NativeRefreshSeconds <= 0f) return;
                         wait = _config.NativeRefreshSeconds;
@@ -294,9 +345,10 @@ namespace GameCore.Services
             {
                 for (int attempt = 0; !loaded && ShouldLoad(format); attempt++)
                 {
-                    try { loaded = await _provider.LoadAsync(format, ct); }
+                    try { loaded = await LoadWithLimitAsync(format, ct); }
                     catch (Exception ex) when (!ct.IsCancellationRequested) { _log?.Warn($"{format} load failed: {ex.Message}", "Services"); }
                     await UniTask.SwitchToMainThread();
+                    ServicesMonitor.Record(MonitorKind.Ads, loaded ? $"{format} loaded" : $"{format} not loaded", loaded ? null : $"next try in {RetryDelay(attempt):0}s", !loaded);
                     if (loaded) break;
                     await _clock.Delay(RetryDelay(attempt), ct);
                     await UniTask.SwitchToMainThread();
@@ -305,6 +357,21 @@ namespace GameCore.Services
             catch (OperationCanceledException) { }
             finally { _loading[(int)format] = false; }
             if (loaded) Loaded?.Invoke(format);
+        }
+
+        // SDKs have their own limit of about a minute. If one never answers, the format must not stay blocked for the whole session.
+        private async UniTask<bool> LoadWithLimitAsync(AdFormat format, CancellationToken ct)
+        {
+            UniTask<bool> load = _provider.LoadAsync(format, ct);
+            if (load.Status != UniTaskStatus.Pending) return await load;
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            try
+            {
+                var (answered, loaded) = await UniTask.WhenAny(load, _clock.Delay(LoadLimitSeconds, limit.Token));
+                if (!answered) throw new TimeoutException($"no answer after {LoadLimitSeconds:0}s");
+                return loaded;
+            }
+            finally { limit.Cancel(); }
         }
 
         private bool ShouldLoad(AdFormat format) => IsInitialized && _consented && !_lifetime.IsCancellationRequested
@@ -325,6 +392,8 @@ namespace GameCore.Services
                 ? revenue.WithPlacement(revenue.Format.IsFullScreen() ? _currentPlacement : _views[(int)revenue.Format]?.Placement ?? "")
                 : revenue;
             _analytics?.LogAdRevenue(full);
+            try { RevenuePaid?.Invoke(full); }
+            catch (Exception ex) { _log?.Error($"Revenue listener failed: {ex}", "Services"); }
         });
 
         private void WarnUnknown(string placement)

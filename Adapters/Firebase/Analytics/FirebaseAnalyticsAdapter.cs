@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using Cysharp.Threading.Tasks;
-using Firebase;
 using Firebase.Analytics;
 using GameCore.Kernel;
 using UnityEngine;
@@ -34,10 +33,26 @@ namespace GameCore.Services.FirebaseSdk
 
         public async UniTask InitializeAsync(ConsentState consent, CancellationToken ct)
         {
-            DependencyStatus status = await FirebaseApp.CheckAndFixDependenciesAsync().AsUniTask().AttachExternalCancellation(ct);
-            await UniTask.SwitchToMainThread();
-            if (status != DependencyStatus.Available) throw new InvalidOperationException($"Firebase: {status}");
+            await FirebaseStart.EnsureAsync(ct);
             SetConsent(consent);
+            if (SimulatedServices.Allowed) ReportInstanceAsync().Forget();
+        }
+
+        // For testers: an id proves that the Analytics SDK runs and may collect. Events are still uploaded in batches, up to an hour later.
+        private static async UniTaskVoid ReportInstanceAsync()
+        {
+            try
+            {
+                string id = await FirebaseAnalytics.GetAnalyticsInstanceIdAsync().AsUniTask();
+                await UniTask.SwitchToMainThread();
+                bool none = string.IsNullOrEmpty(id);
+                ServicesMonitor.Record(MonitorKind.Analytics, none ? "Firebase has no instance id" : "Firebase is collecting", none ? "collection is off" : id, none);
+            }
+            catch (Exception ex)
+            {
+                await UniTask.SwitchToMainThread();
+                ServicesMonitor.Record(MonitorKind.Analytics, "Firebase has no instance id", ex.Message, true);
+            }
         }
 
         public void SetConsent(ConsentState consent)

@@ -51,5 +51,25 @@ namespace GameCore.Services.AppLovinMax
 
         public override void Install(ServiceContainer container) =>
             container.RegisterSingleton<IAdsProvider>(_ => new MaxProvider(this));
+
+        public override void Validate(List<ServicesProblem> problems)
+        {
+            var used = new Dictionary<string, AdFormat>(StringComparer.Ordinal);
+            foreach (AdFormat format in (AdFormat[])Enum.GetValues(typeof(AdFormat)))
+            {
+                string id = Units.Get(format);
+                if (string.IsNullOrEmpty(id)) continue;
+                for (int i = 0; i < id.Length; i++)
+                    if (char.IsWhiteSpace(id[i]))
+                    {
+                        problems.Add(new ServicesProblem(ProblemLevel.Error, $"the {format} ad unit id contains a space."));
+                        break;
+                    }
+                if (used.TryGetValue(id, out AdFormat other))
+                    problems.Add(new ServicesProblem(ProblemLevel.Error, $"{other} and {format} use the same ad unit id."));
+                else used[id] = format;
+            }
+            if (used.Count == 0) problems.Add(new ServicesProblem(ProblemLevel.Error, "no ad unit id for this platform, so no ad can be shown."));
+        }
     }
 }

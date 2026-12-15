@@ -101,12 +101,48 @@ namespace GameCore.Services
     {
         public event Action<IapPurchase> Purchased;
         public event Action<string, IapStatus, string> PurchaseFailed;
+        public event Action<IReadOnlyList<IapSubscription>> SubscriptionsFetched;
 
-        public UniTask InitializeAsync(IReadOnlyList<IapProduct> products, CancellationToken ct) => UniTask.CompletedTask;
+        private static readonly TimeSpan Period = TimeSpan.FromMinutes(5); // short, so renewals can be watched
+        private readonly Dictionary<string, DateTime> _subscriptions = new(StringComparer.Ordinal);
+        private IReadOnlyList<IapProduct> _products = Array.Empty<IapProduct>();
+
+        public UniTask InitializeAsync(IReadOnlyList<IapProduct> products, CancellationToken ct)
+        {
+            _products = products;
+            return UniTask.CompletedTask;
+        }
+
+        private bool IsSubscription(string storeProductId)
+        {
+            for (int i = 0; i < _products.Count; i++)
+                if (_products[i] != null && _products[i].StoreId == storeProductId) return _products[i].Type == IapProductType.Subscription;
+            return false;
+        }
+
+        public bool TryGetSubscriptionOffer(string storeProductId, out IapSubscriptionOffer offer)
+        {
+            offer = new IapSubscriptionOffer(new IapPeriod(1, IapPeriodUnit.Month), new IapPeriod(3, IapPeriodUnit.Day));
+            return IsSubscription(storeProductId);
+        }
+
+        public void RefreshSubscriptions()
+        {
+            var active = new List<IapSubscription>();
+            foreach (string id in new List<string>(_subscriptions.Keys))
+            {
+                while (_subscriptions[id] <= DateTime.UtcNow) _subscriptions[id] += Period;
+                active.Add(new IapSubscription(id, _subscriptions[id]));
+            }
+            SubscriptionsFetched?.Invoke(active);
+        }
 
         public bool TryGetPrice(string storeProductId, out IapPrice price)
         {
-            price = new IapPrice("$0.99", 0.99, "USD");
+            // Different prices, so a discount can be seen: the first product costs 0.99, the second 1.99...
+            double amount = 0.99;
+            for (int i = 0; i < _products.Count && _products[i]?.StoreId != storeProductId; i++) amount += 1;
+            price = new IapPrice("$" + amount.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture), amount, "USD");
             return true;
         }
 
@@ -116,7 +152,15 @@ namespace GameCore.Services
         {
             await UniTask.Delay(700, DelayType.Realtime);
             if (SimulatedServices.PurchaseOutcome == IapStatus.Success)
-                Purchased?.Invoke(new IapPurchase(storeProductId, "sim-" + Guid.NewGuid().ToString("N"), "simulated"));
+            {
+                var purchase = new IapPurchase(storeProductId, "sim-" + Guid.NewGuid().ToString("N"), "simulated");
+                if (IsSubscription(storeProductId))
+                {
+                    _subscriptions[storeProductId] = DateTime.UtcNow + Period;
+                    purchase.Subscription = new IapSubscription(storeProductId, _subscriptions[storeProductId], isFreeTrial: true);
+                }
+                Purchased?.Invoke(purchase);
+            }
             else
                 PurchaseFailed?.Invoke(storeProductId, SimulatedServices.PurchaseOutcome, "Simulated");
         }

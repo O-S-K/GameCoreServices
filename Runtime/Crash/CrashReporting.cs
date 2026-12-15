@@ -39,7 +39,10 @@ namespace GameCore.Services
     {
         private readonly ICrashProvider _provider;
         private readonly ILogService _log;
+        private readonly CancellationTokenSource _lifetime = new();
+        private UniTaskCompletionSource _starting;
         private bool _collecting;
+        private bool _wanted = true;
 
         public bool IsActive { get; private set; }
 
@@ -52,10 +55,39 @@ namespace GameCore.Services
         public async UniTask InitializeAsync(CancellationToken ct = default)
         {
             if (_provider == null || IsActive) return;
-            await _provider.InitializeAsync(ct);
-            await UniTask.SwitchToMainThread();
+            // The token stops only the waiting: on a slow device the SDK still starts a little later.
+            UniTaskCompletionSource done = _starting;
+            if (done == null)
+            {
+                _starting = done = new UniTaskCompletionSource();
+                StartAsync(done).Forget();
+            }
+            await done.Task.AttachExternalCancellation(ct);
+        }
+
+        private async UniTaskVoid StartAsync(UniTaskCompletionSource done)
+        {
+            try
+            {
+                await _provider.InitializeAsync(_lifetime.Token);
+                await UniTask.SwitchToMainThread();
+                if (!_lifetime.IsCancellationRequested) Activate();
+                done.TrySetResult();
+            }
+            catch (Exception ex)
+            {
+                await UniTask.SwitchToMainThread();
+                _starting = null; // may be tried again
+                if (!_lifetime.IsCancellationRequested) ServicesMonitor.Record(MonitorKind.Crash, "Crash reports did not start", ex.Message, true);
+                done.TrySetException(ex);
+            }
+        }
+
+        private void Activate()
+        {
             IsActive = true;
-            SetCollectionEnabled(true);
+            SetCollectionEnabled(_wanted);
+            ServicesMonitor.Record(MonitorKind.Crash, "Crash reports started", _wanted ? "on" : "off");
             SetKey("device_ram_mb", SystemInfo.systemMemorySize.ToString());
             SetKey("scene", SceneManager.GetActiveScene().name);
             SceneManager.activeSceneChanged += OnSceneChanged;
@@ -65,13 +97,19 @@ namespace GameCore.Services
 
         public void SetCollectionEnabled(bool enabled)
         {
-            _collecting = enabled;
+            _wanted = _collecting = enabled;
             if (IsActive) Guard(() => _provider.SetCollectionEnabled(enabled));
         }
 
         public void Log(string breadcrumb) { if (IsActive && _collecting) Guard(() => _provider.Log(breadcrumb)); }
         public void SetKey(string key, string value) { if (IsActive && _collecting) Guard(() => _provider.SetKey(key, value ?? "")); }
-        public void RecordException(Exception exception) { if (IsActive && _collecting && exception != null) Guard(() => _provider.RecordException(exception)); }
+        public void RecordException(Exception exception)
+        {
+            if (exception == null) return;
+            bool sent = IsActive && _collecting;
+            ServicesMonitor.Record(MonitorKind.Crash, sent ? "Error reported" : "Error not reported: crash reports are off", exception.Message, !sent);
+            if (sent) Guard(() => _provider.RecordException(exception));
+        }
         public void SetUserId(string userId) { if (IsActive && _collecting) Guard(() => _provider.SetUserId(userId ?? "")); }
 
         void ILogSink.Write(LogLevel level, string category, string message)
@@ -81,6 +119,7 @@ namespace GameCore.Services
 
         public void Dispose()
         {
+            _lifetime.Cancel();
             if (!IsActive) return;
             IsActive = false;
             SceneManager.activeSceneChanged -= OnSceneChanged;
@@ -95,7 +134,7 @@ namespace GameCore.Services
         private static void Guard(Action call)
         {
             try { call(); }
-            catch (Exception) { }
+            catch (Exception ex) { ServicesMonitor.Record(MonitorKind.Crash, "Crash SDK call failed", ex.Message, true); }
         }
     }
 }

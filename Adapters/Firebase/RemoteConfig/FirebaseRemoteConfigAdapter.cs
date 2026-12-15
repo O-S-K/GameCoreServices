@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using Cysharp.Threading.Tasks;
-using Firebase;
 using Firebase.RemoteConfig;
 using GameCore.Kernel;
 using UnityEngine;
@@ -28,8 +27,7 @@ namespace GameCore.Services.FirebaseSdk
 
         public async UniTask<IReadOnlyDictionary<string, string>> FetchAsync(CancellationToken ct)
         {
-            DependencyStatus status = await FirebaseApp.CheckAndFixDependenciesAsync().AsUniTask().AttachExternalCancellation(ct);
-            if (status != DependencyStatus.Available) throw new InvalidOperationException($"Firebase: {status}");
+            await FirebaseStart.EnsureAsync(ct);
 
             FirebaseRemoteConfig config = FirebaseRemoteConfig.DefaultInstance;
             TimeSpan cache = SimulatedServices.Allowed ? TimeSpan.Zero : TimeSpan.FromHours(_settings.CacheHours);

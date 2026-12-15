@@ -68,6 +68,8 @@ namespace GameCore.Services
         /// <summary>Too soon after the last full-screen ad, or inside this placement's own cooldown.</summary>
         Cooldown,
         LevelTooLow,
+        /// <summary>The level rule wants more finished levels since the last interstitial.</summary>
+        MoreLevelsFirst,
         SessionLimit,
         /// <summary>Switched off in settings or by remote config.</summary>
         Disabled,
@@ -156,11 +158,16 @@ namespace GameCore.Services
         bool NoAds { get; set; }
         /// <summary>The player's current level, compared with the interstitial start level.</summary>
         int PlayerLevel { get; set; }
+        event Action PlayerLevelChanged;
         /// <summary>Set it while the game opens a share sheet, a browser or another app, so no ad greets the player on return.</summary>
         bool HoldAppOpenOnResume { get; set; }
+        /// <summary>Call it each time a level ends, before asking for an interstitial. Used by the level rules.</summary>
+        void LevelFinished();
 
         event Action<AdFormat> Loaded;
         event Action<AdFormat, string, AdResult> Closed;
+        /// <summary>Every paid impression, with the placement filled in. Main thread.</summary>
+        event Action<AdRevenue> RevenuePaid;
 
         UniTask InitializeAsync(ConsentState consent, CancellationToken ct = default);
         void SetConsent(ConsentState consent);
@@ -181,6 +188,8 @@ namespace GameCore.Services
         /// False when a rule blocks it.
         /// </summary>
         bool ShowView(AdFormat format, string placement, AdViewLayout layout = default);
+        /// <summary>The ad asked for with <see cref="ShowView"/> has loaded and is on the screen.</summary>
+        bool IsViewVisible(AdFormat format);
         void HideView(AdFormat format);
     }
 
@@ -221,6 +230,10 @@ namespace GameCore.Services
         [Min(0)] public int InterstitialStartLevel = 3;
         [Tooltip("No interstitial during the first seconds of a session. Remote config: interstitial_first_delay")]
         [Min(0)] public float FirstInterstitialDelaySeconds = 30f;
+        [Tooltip("Different intervals as the player advances. Empty = the interval above for everyone. Remote config: ad_schedule, e.g. 3:90:2;10:60:1")]
+        public List<AdLevelRule> LevelRules = new();
+        [Tooltip("When no rewarded ad is loaded, show an interstitial and give the reward. CAREFUL: AdMob and other networks allow rewards only for rewarded ads, and can suspend the account. Check your network's policy first.")]
+        public bool RewardWithInterstitial;
         [Tooltip("Show an app open ad when the player comes back to the game. Remote config: app_open_on_resume")]
         public bool AppOpenOnResume;
         [Tooltip("Only after being away at least this long.")]

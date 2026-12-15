@@ -2,11 +2,12 @@
 
 [English](README.md) · **Tiếng Việt**
 
-Consent, quảng cáo, mua hàng trong game, remote config, analytics và báo lỗi crash cho game dùng [GameCoreFramework](https://github.com/O-S-K/GameCoreFramework).
+Consent, quảng cáo, mua hàng trong game, gói ưu đãi, remote config, analytics, báo lỗi crash và vận hành cho game dùng [GameCoreFramework](https://github.com/O-S-K/GameCoreFramework).
 Code game chỉ gọi một bộ interface; mỗi SDK nằm sau một adapter nhỏ, nên đổi mạng quảng cáo không phải sửa game.
 
-> **Trạng thái: 0.1.0.** Đã có adapter: Google UMP, AdMob, AppLovin MAX, Unity IAP 5, Firebase (Analytics, Crashlytics, Remote Config), AppsFlyer, Facebook, TikTok.
-> Chưa chạy thử trên máy thật.
+> **Trạng thái: 0.2.0.** Đã có adapter: Google UMP, AdMob, AppLovin MAX, Unity IAP 5, Firebase (Analytics, Crashlytics, Remote Config), AppsFlyer, Facebook, TikTok, Google Play Review, Unity Mobile Notifications.
+> **Đã thử trên một điện thoại Android** (IL2CPP, arm64): AdMob với quảng cáo test của Google, Firebase Analytics và Remote Config; Crashlytics khởi động và ghi nhận lỗi.
+> **Chưa thử trên máy thật:** form consent châu Âu, mua hàng thật, MAX, AppsFlyer, Facebook, TikTok, hộp thoại đánh giá và thông báo. Chưa build bản iOS nào.
 > Trong Editor và Development build, SDK nào thiếu thì được giả lập; ở bản Release thì tính năng đó tắt.
 
 ## Yêu cầu
@@ -14,9 +15,9 @@ Code game chỉ gọi một bộ interface; mỗi SDK nằm sau một adapter nh
 - `com.gamecore.framework` 0.9.0 và UniTask
 
 ## Cài đặt
-1. Tạo file settings: **Create > GameCore > Services > Game Services Settings** (cũng có ở trang Hub *Packages › Services*).
-2. Thêm **GameCore > Game Services Installer** cạnh `AppBootstrapper` rồi gán file settings.
-3. Tạo một asset cho mỗi SDK bạn dùng (**Create > GameCore > Services > ...**) rồi thêm vào **Adapters** trong settings. Xem [Adapter cho SDK](#adapter-cho-sdk).
+1. Mở **GameCore > Services > Control Panel** rồi bấm **Create settings and use the installed SDKs**. Nút này thêm luôn adapter cho từng SDK tìm thấy.
+2. Điền các mã. Trang **Setup** liệt kê chỗ còn thiếu và mở đúng asset cần sửa. Xem [Adapter cho SDK](#adapter-cho-sdk).
+3. Thêm **GameCore > Game Services Installer** cạnh `AppBootstrapper` rồi gán file settings.
 4. Khởi động dịch vụ ở màn hình loading:
 
 ```csharp
@@ -33,6 +34,20 @@ protected override async UniTask OnBootCompletedAsync(IServiceScope root, Cancel
 
 Thứ tự khởi động: **consent → remote config + analytics + báo lỗi crash → quảng cáo và store chạy ngầm**. Chỉ có form consent được
 giữ màn hình loading; SDK nào cũng có giới hạn thời gian.
+
+## Control Panel
+Cũng là trang **Services** trong GameCore Hub.
+
+| Trang | Dùng để |
+|---|---|
+| Setup | Xem SDK đã cài, mã còn thiếu và các lỗi khác |
+| Placements, Products, Offers, Experiments | Bảng có tìm kiếm, chi tiết và đoạn code để chép |
+| Remote Config | Giá trị mặc định, và giá trị ghi đè khi đang chơi |
+| Rules | Nhịp quảng cáo, quảng cáo giữa trận, sự kiện doanh thu, xin đánh giá, cập nhật, thông báo, kết nối mạng |
+| Live | Khi đang Play: vì sao quảng cáo bị chặn, nút thử và nhật ký sự kiện |
+
+Bản Release bị dừng build khi settings có lỗi, ví dụ thiếu ad unit id. Development build chỉ ghi log.
+Trên điện thoại, thêm **GameCore > Services Debug Panel** vào scene: bảng này hiện các thông tin trên trong Development build và tự xoá ở bản Release.
 
 ## Quảng cáo
 
@@ -55,8 +70,23 @@ await ads.ShowInterstitialAsync("level_end"); // bị luật chặn thì trả v
 - Loại quảng cáo nào để trống ad unit id thì tắt.
 - Lệnh gọi nào cũng phải có placement. Mỗi placement đặt được thời gian chờ và giới hạn mỗi phiên riêng trong settings.
 - Interstitial tuân theo khoảng giãn cách (tính cả rewarded), level bắt đầu và thời gian chờ đầu phiên.
+- **Nhịp theo level:** đặt luật kiểu "từ level 3: cách 90 giây và cứ 2 level một lần; từ level 10: cách 60 giây". Gọi `ads.LevelFinished()` sau mỗi level.
+  Remote config thay được toàn bộ bằng một dòng: `ad_schedule` = `3:90:2;10:60:1` (từ level : số giây : cứ mấy level).
+- **Quảng cáo giữa trận:** với level dài, `Core.Get<IAdBreakService>().Start()` hiện interstitial sau mỗi vài phút chơi, luôn đếm ngược trước.
+  Đặt `Hold` khi đánh boss. Component **Ad Break Countdown** hiện số đếm lên một label.
+- **Giá sàn (AdMob):** các ad unit có giá sàn cao được thử trước, rồi mới tới unit thường. MAX tự làm việc này.
+- Component **Ad Slot** giữ quảng cáo native hoặc MREC trên một ô UI. `FullScreenNativeAd.ShowAsync("placement")` hiện native toàn màn hình kèm nút đóng.
+- *Reward With Interstitial* trả thưởng cho interstitial khi chưa có rewarded. **Mặc định tắt: AdMob và nhiều mạng khác cấm việc này** và có thể khoá tài khoản.
 - Load thất bại thì thử lại sau 2s, 4s, 8s... tối đa 64s.
 - Thời gian và âm thanh dừng khi quảng cáo mở, rồi trở về đúng trạng thái trước đó, nên menu Pause đang mở vẫn giữ game dừng.
+
+### Thử nghiệm A/B
+Một thử nghiệm chia người chơi thành các nhóm nhận giá trị remote config khác nhau. Mỗi người giữ nguyên nhóm, và analytics nhận nhóm qua
+user property `exp_<id>`. Đặt `exp_<id>_enabled` = `false` để dừng từ xa.
+
+### Sự kiện doanh thu
+`IRevenueTracker` cộng dồn doanh thu quảng cáo của từng người chơi. Cứ đủ 0,01 USD thì gửi một sự kiện, và gửi thêm một sự kiện ở mỗi mốc bạn đặt, để chiến dịch
+quảng cáo tìm được người chơi có giá trị như vậy. Chỉ tính doanh thu được báo bằng USD.
 
 ## Mua hàng trong game
 
@@ -74,9 +104,46 @@ IapResult result = await Core.Get<IIapService>().PurchaseAsync("gems_100");
 
 - Chỉ xác nhận với store sau khi hàm của bạn trả về true. Nếu game crash, giao dịch quay lại ở lần mở sau.
 - **Lưu mã giao dịch trong cùng file save với vật phẩm** như trên. Việc này chặn nốt trường hợp game bị tắt ngay sau khi save.
-- Đăng ký `IReceiptValidator` để kiểm tra biên lai. Nên kiểm ở server; kiểm trên máy chỉ chặn được hack đơn giản.
-- Sản phẩm đánh dấu *Removes Ads* sẽ tắt interstitial và banner, giữ lại rewarded.
-- Gói thuê bao: có trao khi mua, nhưng còn hạn hay không phải hỏi store hoặc server của bạn.
+- **Kiểm biên lai:** thêm adapter *Receipt Server* với địa chỉ server của bạn. Có sẵn mẫu Cloudflare Worker cho Google Play và App Store ở
+  [Docs~/receipt-server](Docs~/receipt-server/README.md); mẫu này chưa thử với store thật. Server không trả lời thì giao dịch chờ và được kiểm lại sau.
+- Sản phẩm đánh dấu *Removes Ads* sẽ tắt interstitial và banner khi còn sở hữu hoặc còn hạn thuê bao, giữ lại rewarded.
+
+### Gói thuê bao
+```csharp
+if (iap.TryGetSubscription("vip", out IapSubscription vip)) Show(vip.ExpiresAtUtc, vip.IsFreeTrial, vip.IsCancelled);
+iap.SubscriptionChanged += id => RefreshVip(iap.IsSubscribed(id));
+```
+Cho quyền lợi khi `IsSubscribed` là true, đừng cho trong hàm trao vật phẩm. Khi mất mạng, gói vẫn có hiệu lực tới ngày hết hạn cộng thêm một ngày.
+Trên Google Play, ngày hết hạn được ước tính trên máy; cần chính xác thì dùng server kiểm biên lai.
+
+### Ưu đãi có thời hạn
+```csharp
+var offers = Core.Get<IOfferService>();
+if (offers.TryGetPrices("starter", out OfferPrices p))
+    Show(p.Price.PriceText, p.HasDiscount ? p.Original.PriceText : "", p.DiscountPercent, offers.GetTimeLeft("starter"));
+await offers.BuyAsync("starter");
+```
+Ưu đãi bắt đầu ở một level hoặc bằng `TryStart`, tự kết thúc và quay lại sau một thời gian. Giá gạch ngang là giá của một sản phẩm khác đang
+bán thật trên store, nên mức giảm không bao giờ là số bịa. Chỉnh lùi giờ máy không kéo dài được ưu đãi.
+
+## Vận hành
+
+```csharp
+await Core.Get<IReviewService>().RequestAsync("level_10_won");          // chỉ hỏi khi luật cho phép
+
+var update = Core.Get<IAppUpdateService>();
+if (update.ShouldPrompt) ShowUpdatePopup(canClose: update.State != AppUpdateState.Required);
+
+await Core.Get<INotificationService>().RequestPermissionAsync();        // hãy giải thích lợi ích trước
+Core.Get<IConnectivityService>().Changed += online => offlineIcon.SetActive(!online);
+int day = Core.Get<ISessionService>().DaysSinceInstall;
+```
+
+- **Cập nhật** do remote config điều khiển: bản thấp hơn `update_min_version` bắt buộc cập nhật, bản thấp hơn `update_latest_version` chỉ được mời.
+- **Thông báo** được hẹn khi người chơi rời game và huỷ khi họ quay lại. Viết nội dung ở trang *Rules*.
+- **Kết nối mạng** gửi một yêu cầu nhỏ tới `gstatic.com` sau khi khởi động. Đặt địa chỉ khác ở nơi không vào được Google.
+- `review_enabled` và `notifications_enabled` tắt hai tính năng đó từ xa.
+
 
 ## Remote config
 
@@ -88,7 +155,7 @@ Thứ tự tìm giá trị: vừa tải → đã lưu từ phiên trước → m
 hơn giới hạn chờ sẽ dùng cho lần mở sau, nên giá trị không đổi giữa chừng khi đang chơi.
 
 Các key phần quảng cáo tự đọc: `ads_enabled`, `interstitial_interval`, `interstitial_start_level`, `interstitial_first_delay`,
-`app_open_on_resume`, `app_open_interval`, `ad_<placement>_enabled`.
+`app_open_on_resume`, `app_open_interval`, `ad_schedule`, `ad_break_enabled`, `ad_break_interval`, `ad_<placement>_enabled`.
 
 ## Analytics và báo lỗi crash
 
@@ -120,6 +187,9 @@ Cài SDK theo hướng dẫn của hãng. Package tự nhận ra và chỉ biên
 | AppsFlyer | 6.18.1 | Tắt gửi giao dịch nếu bạn dùng Purchase Connector |
 | Facebook | 19.0.1 | Doanh thu quảng cáo và giao dịch mặc định tắt: Meta có thể tự ghi cả hai |
 | TikTok | 1.7.2 | Cài SDK xong thì import sample **TikTok Adapter**. Không gửi doanh thu quảng cáo: TikTok chỉ công bố cấu trúc cho đối tác. Trong Editor chỉ ghi log |
+| Google Play Review | 1.8.4 | Store quyết định có hiện hộp thoại hay không. iOS không cần SDK |
+| Mobile Notifications | 2.5.0 (cần từ 2.1) | Tắt *Request Authorization on App Launch* trong Project Settings. Phần iOS chưa được biên dịch |
+| Receipt Server | không cần SDK | Địa chỉ phải bắt đầu bằng `https://` |
 | Hộp thoại theo dõi iOS | chưa build thử iOS | Không cần SDK thêm. Viết câu giải thích hiện trong hộp thoại; bản build tự thêm vào Info.plist |
 
 - Bình thường Firebase và Facebook thu thập ngay khi mở app. Bản build có adapter của chúng sẽ tắt việc này cho tới khi người chơi đồng ý.

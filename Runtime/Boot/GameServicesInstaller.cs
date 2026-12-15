@@ -1,3 +1,5 @@
+using System;
+using System.Collections.Generic;
 using GameCore.Abstractions;
 using GameCore.Kernel;
 using UnityEngine;
@@ -25,12 +27,14 @@ namespace GameCore.Services
                 if (settings.Adapters[i] != null) settings.Adapters[i].Install(container);
                 else Debug.LogError($"[GameCore.Services] Adapter {i} in '{settings.name}' is missing. Its SDK is probably not installed, so that service is off.");
             }
-            container.RegisterSingleton<IServicesClock>(_ => new UnityServicesClock(), replaceExisting: false);
-            container.RegisterSingleton<IServicesStore>(s =>
+            RegisterDefault<IServicesClock>(container, _ => new UnityServicesClock());
+            // Follows the server time when the game synchronizes the framework's clock.
+            RegisterDefault<IUtcNow>(container, s => new FrameworkUtcNow(Optional<ITimeService>(s)));
+            RegisterDefault<IServicesStore>(container, s =>
             {
                 if (s.TryResolve<IStorageService>(out var storage)) return new StorageServicesStore(storage);
                 return new PlayerPrefsServicesStore();
-            }, replaceExisting: false);
+            });
 
             container.RegisterSingleton<IConsentService>(s =>
             {
@@ -60,16 +64,29 @@ namespace GameCore.Services
 
             container.RegisterSingleton<IIapService>(s => new IapService(
                 Optional<IIapProvider>(s) ?? (simulate ? new SimulatedIapProvider() : null), settings.Products, s.Resolve<IServicesStore>(),
-                s.Resolve<IServicesClock>(), Optional<IReceiptValidator>(s), s.Resolve<IAnalyticsService>(), Optional<ILogService>(s)));
+                s.Resolve<IServicesClock>(), Optional<IReceiptValidator>(s), s.Resolve<IAnalyticsService>(), Optional<ILogService>(s), s.Resolve<IUtcNow>()));
 
             container.RegisterSingleton<AppOpenOnResume>(s => new AppOpenOnResume(s.Resolve<IAdsService>(), s.Resolve<IIapService>(),
                 s.Resolve<IConsentService>(), s.Resolve<IRemoteConfigService>(), settings.Ads, s.Resolve<IServicesClock>(), Optional<AppBootstrapper>(s)));
 
+            RevenueModule.Install(container, settings);
+            OffersModule.Install(container, settings);
+            LiveOpsModule.Install(container, settings);
+
             container.RegisterSingleton<GameServicesBoot>(s => new GameServicesBoot(settings, s.Resolve<IConsentService>(),
                 s.Resolve<IRemoteConfigService>(), s.Resolve<IAnalyticsService>(), s.Resolve<ICrashService>(), s.Resolve<IAdsService>(),
-                s.Resolve<IIapService>(), Optional<ILogService>(s)));
+                s.Resolve<IIapService>(), Optional<ILogService>(s), s.ResolveAll<IServicesStarted>()));
         }
 
-        private static T Optional<T>(IServiceScope scope) where T : class => scope.TryResolve<T>(out var service) ? service : null;
+        /// <summary>Keeps what the game registered first. (The container's replaceExisting: false adds a second one, and the last one wins.)</summary>
+        internal static void RegisterDefault<T>(ServiceContainer container, Func<IServiceScope, T> factory) where T : class
+        {
+            IReadOnlyList<Type> registered = container.GetRegisteredContracts();
+            for (int i = 0; i < registered.Count; i++)
+                if (registered[i] == typeof(T)) return;
+            container.RegisterSingleton(factory);
+        }
+
+        internal static T Optional<T>(IServiceScope scope) where T : class => scope.TryResolve<T>(out var service) ? service : null;
     }
 }

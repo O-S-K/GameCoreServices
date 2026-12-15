@@ -1,14 +1,25 @@
 {
   "name": "GameCore.Services.FirebaseCrashlytics",
   "rootNamespace": "GameCore.Services.FirebaseSdk",
-  "references": ["GameCore.Services", "GameCore.Core", "UniTask"],
-  "includePlatforms": ["Android", "Editor", "iOS"],
+  "references": [
+    "GameCore.Services",
+    "GameCore.Core",
+    "UniTask",
+    "GameCore.Services.FirebaseCommon"
+  ],
+  "includePlatforms": [
+    "Android",
+    "Editor",
+    "iOS"
+  ],
   "excludePlatforms": [],
   "allowUnsafeCode": false,
   "overrideReferences": false,
   "precompiledReferences": [],
   "autoReferenced": true,
-  "defineConstraints": ["GAMECORE_SDK_FIREBASE_CRASHLYTICS"],
+  "defineConstraints": [
+    "GAMECORE_SDK_FIREBASE_CRASHLYTICS"
+  ],
   "versionDefines": [],
   "noEngineReferences": false
 }

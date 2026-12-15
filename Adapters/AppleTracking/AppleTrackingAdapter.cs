@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Cysharp.Threading.Tasks;
@@ -23,6 +24,11 @@ namespace GameCore.Services.AppleTracking
 
         public override void Install(ServiceContainer container) =>
             container.RegisterSingleton<ITrackingPermissionProvider>(_ => new AppleTrackingProvider());
+
+        public override void Validate(List<ServicesProblem> problems)
+        {
+            if (string.IsNullOrWhiteSpace(Message)) problems.Add(new ServicesProblem(ProblemLevel.Error, "the message is empty. iOS stops the app when it asks without one."));
+        }
     }
 
     internal sealed class AppleTrackingProvider : ITrackingPermissionProvider

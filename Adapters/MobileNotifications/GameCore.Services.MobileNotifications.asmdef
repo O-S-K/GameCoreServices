@@ -1,0 +1,16 @@
+{
+  "name": "GameCore.Services.MobileNotifications",
+  "rootNamespace": "GameCore.Services.MobileNotifications",
+  "references": ["GameCore.Services", "GameCore.Core", "UniTask", "Unity.Notifications.Android", "Unity.Notifications.iOS"],
+  "includePlatforms": ["Android", "Editor", "iOS"],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": ["GAMECORE_SDK_NOTIFICATIONS"],
+  "versionDefines": [
+    { "name": "com.unity.mobile.notifications", "expression": "2.1.0", "define": "GAMECORE_SDK_NOTIFICATIONS" }
+  ],
+  "noEngineReferences": false
+}

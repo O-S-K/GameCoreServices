@@ -1,0 +1,16 @@
+{
+  "name": "GameCore.Services.UI",
+  "rootNamespace": "GameCore.Services.UI",
+  "references": ["GameCore.Services", "GameCore.Core", "UniTask", "UnityEngine.UI"],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": ["GAMECORE_SERVICES_UGUI"],
+  "versionDefines": [
+    { "name": "com.unity.ugui", "expression": "1.0.0", "define": "GAMECORE_SERVICES_UGUI" }
+  ],
+  "noEngineReferences": false
+}

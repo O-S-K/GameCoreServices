@@ -26,6 +26,7 @@ namespace GameCore.Services
         private readonly Dictionary<string, string> _cached = new(StringComparer.Ordinal);
         private readonly Dictionary<string, string> _overrides = new(StringComparer.Ordinal);
         private IReadOnlyDictionary<string, string> _remote;
+        private IReadOnlyDictionary<string, string> _experiments;
 
         public event Action Updated;
 
@@ -57,12 +58,14 @@ namespace GameCore.Services
             {
                 attempt.Abandoned = true;
                 ct.ThrowIfCancellationRequested();
+                ServicesMonitor.Record(MonitorKind.RemoteConfig, "No answer in time", "using saved values", true);
                 _log?.Warn($"Remote config did not answer in {timeoutSeconds:0.#}s; using saved values.", "Services");
                 return false;
             }
             if (values == null) return false;
 
             _remote = values;
+            ServicesMonitor.Record(MonitorKind.RemoteConfig, "Fetched", $"{values.Count} values");
             Updated?.Invoke();
             return true;
         }
@@ -93,6 +96,19 @@ namespace GameCore.Services
 
         public RemoteConfigSource GetSource(string key) => Find(key, out _);
 
+        /// <summary>Every known key with the value in use, for debug tools.</summary>
+        public IReadOnlyList<(string Key, string Value, RemoteConfigSource Source)> GetAll()
+        {
+            var keys = new SortedSet<string>(StringComparer.Ordinal);
+            keys.UnionWith(_defaults.Keys);
+            keys.UnionWith(_remote == null ? _cached.Keys : _remote.Keys);
+            keys.UnionWith(_overrides.Keys);
+            if (_experiments != null) keys.UnionWith(_experiments.Keys);
+            var all = new List<(string, string, RemoteConfigSource)>(keys.Count);
+            foreach (string key in keys) all.Add((key, Find(key, out string value) == RemoteConfigSource.None ? "" : value, GetSource(key)));
+            return all;
+        }
+
         public string GetString(string key, string fallback = "") =>
             Find(key, out var v) != RemoteConfigSource.None && v != null ? v : fallback;
 
@@ -120,11 +136,18 @@ namespace GameCore.Services
             Updated?.Invoke();
         }
 
+        public void SetExperimentValues(IReadOnlyDictionary<string, string> values)
+        {
+            _experiments = values;
+            Updated?.Invoke();
+        }
+
         private RemoteConfigSource Find(string key, out string value)
         {
             value = null;
             if (string.IsNullOrEmpty(key)) return RemoteConfigSource.None;
             if (_overrides.TryGetValue(key, out value)) return RemoteConfigSource.Override;
+            if (_experiments != null && _experiments.TryGetValue(key, out value)) return RemoteConfigSource.Experiment;
             if (_remote != null)
             {
                 if (_remote.TryGetValue(key, out value)) return RemoteConfigSource.Remote;

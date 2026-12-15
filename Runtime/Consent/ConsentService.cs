@@ -102,6 +102,7 @@ namespace GameCore.Services
         {
             if (state.Equals(State)) return;
             State = state;
+            ServicesMonitor.Record(MonitorKind.Consent, state.Status.ToString(), $"ads={state.CanRequestAds}, analytics={state.AnalyticsAllowed}, personalized={state.PersonalizedAdsAllowed}");
             Changed?.Invoke(state);
         }
     }

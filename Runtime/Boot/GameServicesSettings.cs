@@ -22,7 +22,10 @@ namespace GameCore.Services
         public List<ServicesAdapter> Adapters = new();
 
         public AdsConfig Ads = new();
+        public RevenueConfig Revenue = new();
         public List<IapProduct> Products = new();
+        public OffersConfig Offers = new();
+        public LiveOpsConfig LiveOps = new();
         [Tooltip("Used when the game is offline and nothing was fetched before.")]
         public List<RemoteConfigEntry> RemoteConfigDefaults = new();
 

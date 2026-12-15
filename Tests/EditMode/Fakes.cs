@@ -77,9 +77,11 @@ namespace GameCore.Services.Tests
         {
             Inits++;
             if (FailInit) throw new InvalidOperationException("init");
-            return UniTask.CompletedTask;
+            return SlowInit != null ? SlowInit.Task.AttachExternalCancellation(ct) : UniTask.CompletedTask;
         }
-        public void SetConsent(ConsentState consent) { }
+        public UniTaskCompletionSource SlowInit;
+        public ConsentState? Consent;
+        public void SetConsent(ConsentState consent) => Consent = consent;
         public void LogEvent(string name, IReadOnlyList<AnalyticsParam> parameters)
         {
             if (FailEvents) throw new InvalidOperationException("event");
@@ -105,12 +107,14 @@ namespace GameCore.Services.Tests
         }
         public void SetConsent(ConsentState consent) { }
         public readonly HashSet<AdFormat> Missing = new() { AdFormat.AppOpen };
+        public bool NeverAnswer;
         public int FailViews, ViewLoads;
         public bool Supports(AdFormat format) => !Missing.Contains(format);
         public bool IsReady(AdFormat format) => Ready[(int)format];
         public UniTask<bool> LoadAsync(AdFormat format, CancellationToken ct)
         {
             Loads++;
+            if (NeverAnswer) return new UniTaskCompletionSource<bool>().Task;
             if (FailLoads-- > 0) return UniTask.FromResult(false);
             Ready[(int)format] = true;
             return UniTask.FromResult(true);
@@ -139,7 +143,22 @@ namespace GameCore.Services.Tests
         public event Action<IapPurchase> Purchased;
         public event Action<string, IapStatus, string> PurchaseFailed;
         public UniTask InitializeAsync(IReadOnlyList<IapProduct> products, CancellationToken ct) => UniTask.CompletedTask;
-        public bool TryGetPrice(string id, out IapPrice price) { price = new IapPrice("$1.99", 1.99, "USD"); return true; }
+        /// <summary>Empty = everything costs 1.99 USD; otherwise unlisted products are not available.</summary>
+        public readonly Dictionary<string, IapPrice> Prices = new();
+        public readonly Dictionary<string, IapSubscriptionOffer> SubscriptionOffers = new();
+        public List<IapSubscription> Subscriptions = new();
+        public int Refreshes;
+        public bool Offline;
+        public event Action<IReadOnlyList<IapSubscription>> SubscriptionsFetched;
+        public bool TryGetPrice(string id, out IapPrice price)
+        {
+            price = new IapPrice("$1.99", 1.99, "USD");
+            return Prices.Count == 0 || Prices.TryGetValue(id, out price);
+        }
+        public bool TryGetSubscriptionOffer(string id, out IapSubscriptionOffer offer) => SubscriptionOffers.TryGetValue(id, out offer);
+        public void RefreshSubscriptions() { Refreshes++; if (!Offline) SubscriptionsFetched?.Invoke(Subscriptions); }
+        public void SendSubscription(string id, string transaction, IapSubscription? state) =>
+            Purchased?.Invoke(new IapPurchase(id, transaction, "r") { Subscription = state });
         public void StartPurchase(string id) => Started.Add(id);
         public void Confirm(IapPurchase purchase) => Confirmed.Add(purchase.TransactionId);
         public UniTask<bool> RestoreAsync(CancellationToken ct) => UniTask.FromResult(true);

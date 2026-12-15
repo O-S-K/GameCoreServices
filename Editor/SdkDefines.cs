@@ -22,7 +22,8 @@ namespace GameCore.Services.Editor
             ("GAMECORE_SDK_FIREBASE_CONFIG", new[] { "Firebase.App", "Firebase.RemoteConfig" }),
             ("GAMECORE_SDK_APPSFLYER", new[] { "AppsFlyer" }),
             ("GAMECORE_SDK_MAX", new[] { "MaxSdk.Scripts" }),
-            ("GAMECORE_SDK_FACEBOOK", new[] { "Facebook.Unity" })
+            ("GAMECORE_SDK_FACEBOOK", new[] { "Facebook.Unity" }),
+            ("GAMECORE_SDK_PLAY_REVIEW", new[] { "Google.Play.Review" })
         };
 
         private static readonly NamedBuildTarget[] Targets = { NamedBuildTarget.Android, NamedBuildTarget.iOS, NamedBuildTarget.Standalone };

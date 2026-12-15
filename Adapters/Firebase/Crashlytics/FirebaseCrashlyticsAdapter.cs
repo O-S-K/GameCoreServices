@@ -1,7 +1,6 @@
 using System;
 using System.Threading;
 using Cysharp.Threading.Tasks;
-using Firebase;
 using Firebase.Crashlytics;
 using GameCore.Kernel;
 using UnityEngine;
@@ -27,9 +26,7 @@ namespace GameCore.Services.FirebaseSdk
 
         public async UniTask InitializeAsync(CancellationToken ct)
         {
-            DependencyStatus status = await FirebaseApp.CheckAndFixDependenciesAsync().AsUniTask().AttachExternalCancellation(ct);
-            await UniTask.SwitchToMainThread();
-            if (status != DependencyStatus.Available) throw new InvalidOperationException($"Firebase: {status}");
+            await FirebaseStart.EnsureAsync(ct);
             Crashlytics.ReportUncaughtExceptionsAsFatal = _settings.UncaughtExceptionsAreCrashes;
         }
 

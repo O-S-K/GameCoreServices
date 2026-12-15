@@ -61,15 +61,22 @@ namespace GameCore.Services.Google
         public async UniTask<bool> LoadAsync(AdFormat format, CancellationToken ct)
         {
             if (_ready.Remove(format, out FullScreenAd old)) old.Destroy();
-            string unit = _settings.Units.Get(format);
-
-            FullScreenAd ad = format switch
+            FullScreenAd ad = null;
+            List<string> units = _settings.UnitsToTry(format);
+            for (int i = 0; ad == null; i++)
             {
-                AdFormat.Interstitial => await LoadInterstitialAsync(unit),
-                AdFormat.Rewarded => await LoadRewardedAsync(unit),
-                AdFormat.AppOpen => await LoadAppOpenAsync(unit),
-                _ => throw new ArgumentException($"{format} is not a full-screen ad.", nameof(format))
-            };
+                try
+                {
+                    ad = format switch
+                    {
+                        AdFormat.Interstitial => await LoadInterstitialAsync(units[i]),
+                        AdFormat.Rewarded => await LoadRewardedAsync(units[i]),
+                        AdFormat.AppOpen => await LoadAppOpenAsync(units[i]),
+                        _ => throw new ArgumentException($"{format} is not a full-screen ad.", nameof(format))
+                    };
+                }
+                catch (InvalidOperationException) when (i < units.Count - 1 && !ct.IsCancellationRequested) { } // nobody paid this floor
+            }
             if (ct.IsCancellationRequested) { ad.Destroy(); return false; }
             ad.ExpiresAt = Time.realtimeSinceStartupAsDouble + (format == AdFormat.AppOpen ? AppOpenMaxAgeSeconds : MaxAgeSeconds);
             _ready[format] = ad;
@@ -157,7 +164,11 @@ namespace GameCore.Services.Google
             banner.OnBannerAdLoadFailed += error => loaded.TrySetResult(error?.GetMessage() ?? "Unknown error.");
             banner.OnAdPaid += value => Paid(format, value, "", unit);
             _views[format] = banner.Destroy;
-            banner.LoadAd(new AdRequest());
+            var request = new AdRequest();
+            AdPosition at = ToPosition(layout.Position, format);
+            if (_settings.CollapsibleBanner && format == AdFormat.Banner && !layout.HasRect && (at == AdPosition.Top || at == AdPosition.Bottom))
+                request.Extras["collapsible"] = at == AdPosition.Top ? "top" : "bottom";
+            banner.LoadAd(request);
 
             string failure = await loaded.Task.AttachExternalCancellation(ct); // HideView removes it when cancelled
             await UniTask.SwitchToMainThread();

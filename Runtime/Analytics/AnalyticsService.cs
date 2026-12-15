@@ -7,27 +7,30 @@ using GameCore.Kernel;
 namespace GameCore.Services
 {
     /// <summary>
-    /// Fans events out to every provider. Events logged before consent is known and the SDKs are ready are queued;
+    /// Fans events out to every provider. Events logged before consent is known and its SDK is ready are queued;
     /// they are dropped, not sent, when the player does not allow analytics. One failing SDK never affects the others.
     /// </summary>
-    public sealed class AnalyticsService : IAnalyticsService
+    public sealed class AnalyticsService : IAnalyticsService, IDisposable
     {
         private const int MaxQueued = 256;
         // Firebase limits; longer names or extra parameters are silently cut by the SDK.
         private const int MaxNameLength = 40;
         private const int MaxParameters = 25;
 
+        private enum SlotState : byte { Off, Starting, Ready, Failed }
+
         private sealed class Slot
         {
             public IAnalyticsProvider Provider;
-            public bool Ready;
+            public SlotState State;
+            public readonly Queue<Action<IAnalyticsProvider>> Waiting = new();
         }
 
         private readonly List<Slot> _slots = new(4);
-        private readonly Queue<Action<IAnalyticsProvider>> _queue = new();
+        private readonly CancellationTokenSource _lifetime = new();
         private readonly ILogService _log;
-        private bool _initialized;
-        private bool _allowed;
+        private ConsentState _consent;
+        private bool Allowed => _consent.AnalyticsAllowed;
         private bool _consentKnown;
 
         public AnalyticsService(IReadOnlyList<IAnalyticsProvider> providers, ILogService log = null)
@@ -38,31 +41,33 @@ namespace GameCore.Services
                 if (providers[i] != null) _slots.Add(new Slot { Provider = providers[i] });
         }
 
+        /// <param name="ct">Stops only the waiting. A slow SDK keeps starting and then gets the events it missed.</param>
         public async UniTask InitializeAsync(ConsentState consent, CancellationToken ct = default)
         {
             SetConsent(consent);
-            if (_initialized || !_allowed) return;
-            _initialized = true;
+            if (!Allowed) return;
 
-            var tasks = new UniTask[_slots.Count];
-            for (int i = 0; i < tasks.Length; i++) tasks[i] = InitializeSlotAsync(_slots[i], consent, ct);
-            await UniTask.WhenAll(tasks);
-            await UniTask.SwitchToMainThread();
-
-            if (!_allowed) _queue.Clear();
-            while (_queue.Count > 0) SendNow(_queue.Dequeue());
-            _flushed = true;
+            var starting = new List<UniTask>(_slots.Count);
+            for (int i = 0; i < _slots.Count; i++)
+            {
+                Slot slot = _slots[i];
+                if (slot.State != SlotState.Off) continue;
+                slot.State = SlotState.Starting;
+                starting.Add(StartAsync(slot, consent));
+            }
+            if (starting.Count > 0) await UniTask.WhenAll(starting).AttachExternalCancellation(ct);
         }
-
-        private bool _flushed;
 
         public void SetConsent(ConsentState consent)
         {
+            _consent = consent;
             _consentKnown = true;
-            _allowed = consent.AnalyticsAllowed;
-            if (!_allowed) _queue.Clear();
             for (int i = 0; i < _slots.Count; i++)
-                if (_slots[i].Ready) Guard(_slots[i], p => p.SetConsent(consent));
+            {
+                Slot slot = _slots[i];
+                if (!Allowed) slot.Waiting.Clear();
+                if (slot.State == SlotState.Ready) Guard(slot, p => p.SetConsent(consent));
+            }
         }
 
         public void Log(string eventName, params AnalyticsParam[] parameters)
@@ -76,18 +81,21 @@ namespace GameCore.Services
             if (parameters.Length > MaxParameters)
                 _log?.Warn($"Analytics event '{eventName}' has {parameters.Length} parameters; Firebase keeps {MaxParameters}.", "Services");
 
+            if (ServicesMonitor.Enabled) ServicesMonitor.Record(MonitorKind.Analytics, eventName, string.Join(", ", parameters));
             Send(p => { if ((p.Features & AnalyticsFeatures.Events) != 0) p.LogEvent(eventName, parameters); });
         }
 
         public void LogAdRevenue(in AdRevenue revenue)
         {
             AdRevenue copy = revenue;
+            if (ServicesMonitor.Enabled) ServicesMonitor.Record(MonitorKind.Analytics, "(ad revenue)", $"{copy.Format} {copy.Placement} {copy.Value} {copy.Currency} {copy.Network}");
             Send(p => { if ((p.Features & AnalyticsFeatures.AdRevenue) != 0) p.LogAdRevenue(copy); });
         }
 
         public void LogPurchase(in PurchaseRevenue purchase)
         {
             PurchaseRevenue copy = purchase;
+            if (ServicesMonitor.Enabled) ServicesMonitor.Record(MonitorKind.Analytics, "(purchase)", $"{copy.ProductId} {copy.Price} {copy.Currency}");
             Send(p => { if ((p.Features & AnalyticsFeatures.Purchases) != 0) p.LogPurchase(copy); });
         }
 
@@ -109,35 +117,55 @@ namespace GameCore.Services
 
         private void Send(Action<IAnalyticsProvider> call)
         {
-            if (_slots.Count == 0 || (_consentKnown && !_allowed)) return;
-            if (_flushed) { SendNow(call); return; }
-            if (_queue.Count >= MaxQueued) _queue.Dequeue();
-            _queue.Enqueue(call);
-        }
-
-        private void SendNow(Action<IAnalyticsProvider> call)
-        {
+            if (_consentKnown && !Allowed) return;
             for (int i = 0; i < _slots.Count; i++)
-                if (_slots[i].Ready) Guard(_slots[i], call);
+            {
+                Slot slot = _slots[i];
+                if (slot.State == SlotState.Ready) Guard(slot, call);
+                else if (slot.State != SlotState.Failed)
+                {
+                    if (slot.Waiting.Count >= MaxQueued) slot.Waiting.Dequeue();
+                    slot.Waiting.Enqueue(call);
+                }
+            }
         }
 
-        private async UniTask InitializeSlotAsync(Slot slot, ConsentState consent, CancellationToken ct)
+        private async UniTask StartAsync(Slot slot, ConsentState consent)
         {
             try
             {
-                await slot.Provider.InitializeAsync(consent, ct);
-                slot.Ready = true;
+                await slot.Provider.InitializeAsync(consent, _lifetime.Token);
+                await UniTask.SwitchToMainThread();
+                if (_lifetime.IsCancellationRequested) return;
             }
             catch (Exception ex)
             {
+                await UniTask.SwitchToMainThread();
+                slot.State = SlotState.Failed;
+                slot.Waiting.Clear();
+                if (_lifetime.IsCancellationRequested) return;
+                ServicesMonitor.Record(MonitorKind.Analytics, $"{slot.Provider.Name} did not start", ex.Message, true);
                 _log?.Warn($"Analytics provider '{slot.Provider.Name}' is off this session: {ex.Message}", "Services");
+                return;
             }
+            slot.State = SlotState.Ready;
+            ServicesMonitor.Record(MonitorKind.Analytics, $"{slot.Provider.Name} started", $"{slot.Waiting.Count} waiting events");
+            // The player may have changed the answer while the SDK was starting.
+            ConsentState now = _consent;
+            if (!now.Equals(consent)) Guard(slot, p => p.SetConsent(now));
+            while (slot.Waiting.Count > 0) Guard(slot, slot.Waiting.Dequeue());
         }
+
+        public void Dispose() => _lifetime.Cancel();
 
         private void Guard(Slot slot, Action<IAnalyticsProvider> call)
         {
             try { call(slot.Provider); }
-            catch (Exception ex) { _log?.Warn($"Analytics provider '{slot.Provider.Name}' failed: {ex.Message}", "Services"); }
+            catch (Exception ex)
+            {
+                ServicesMonitor.Record(MonitorKind.Analytics, $"{slot.Provider.Name} failed", ex.Message, true);
+                _log?.Warn($"Analytics provider '{slot.Provider.Name}' failed: {ex.Message}", "Services");
+            }
         }
     }
 }

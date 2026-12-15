@@ -1,0 +1,14 @@
+{
+  "name": "GameCore.Services.GooglePlayReview",
+  "rootNamespace": "GameCore.Services.GooglePlayReview",
+  "references": ["GameCore.Services", "GameCore.Core", "UniTask", "Google.Play.Review", "Google.Play.Common"],
+  "includePlatforms": ["Android", "Editor"],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": ["GAMECORE_SDK_PLAY_REVIEW"],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

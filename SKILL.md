@@ -4,7 +4,10 @@ Package `com.gamecore.services` (namespace `GameCore.Services`). Requires `com.g
 
 ## Use
 - Install `GameServicesInstaller` / `GameServicesInstallerBehaviour`, then run `GameServicesBoot.AddTo(pipeline)` on the loading screen.
-- Services: `IConsentService`, `IRemoteConfigService`, `IAnalyticsService`, `ICrashService`, `IAdsService`, `IIapService`.
+- Services: `IConsentService`, `IRemoteConfigService`, `IAnalyticsService`, `ICrashService`, `IAdsService`, `IIapService`,
+  `IOfferService`, `IAdBreakService`, `IExperimentService`, `IRevenueTracker`, `ISessionService`, `IReviewService`, `IAppUpdateService`,
+  `INotificationService`, `IConnectivityService`.
+- Set the player level once, on `IAdsService.PlayerLevel`; offers and the rating prompt read it there. Call `LevelFinished()` after each level.
 - Never call an SDK from game code. Write or extend an adapter (`IAdsProvider`, `IIapProvider`, `IConsentProvider`, `IAnalyticsProvider`,
   `IRemoteConfigProvider`, `ICrashProvider`).
 
@@ -13,7 +16,15 @@ Package `com.gamecore.services` (namespace `GameCore.Services`). Requires `com.g
 - An adapter is a `ServicesAdapter` asset plus an internal provider. It holds no game rules: caps, retries, consent order and delivery live in `Runtime/`.
 - Check signatures against the installed SDK before changing an adapter, and note the tested version in the README table.
 
+## Editor
+- `Editor/ControlPanel/` is the Hub page. Lists use `ListSection`. A new settings field must be listed in `RulesSection` or have its own page; a test checks this.
+- New checks go into `ServicesValidator` (no project access, testable) or `ServicesProject.Check`. Errors stop release builds.
+- `ServicesValidator` calls `ServicesAdapter.Install` in a temporary container, so `Install` must only register factories.
+
 ## Rules
+- Subscriptions: give the benefit while `IsSubscribed` is true, never from the delivery callback.
+- Defaults a game may replace are registered with `GameServicesInstaller.RegisterDefault`, not `replaceExisting: false`.
+- Never turn on `RewardWithInterstitial` or invent an original price for an offer.
 - Give a rewarded item only when `AdResult.Rewarded` is true.
 - Call `IIapService.SetDelivery` after the player's save is loaded. Return true only after the save was written, and store
   `TransactionId` in that same save.

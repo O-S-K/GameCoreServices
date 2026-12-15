@@ -18,7 +18,7 @@ namespace GameCore.Services
         public string GooglePlayId;
         [Tooltip("Product id on the App Store. Empty = same as Id.")]
         public string AppStoreId;
-        [Tooltip("Owning this product removes interstitials and banners. Use it on a NonConsumable.")]
+        [Tooltip("Owning this product removes interstitials and banners. Use it on a NonConsumable or a Subscription.")]
         public bool RemovesAds;
 
         public string StoreId
@@ -59,6 +59,8 @@ namespace GameCore.Services
         public bool IsRestored { get; }
         /// <summary>The catalog entry. Set before the purchase reaches a validator or the delivery callback.</summary>
         public IapProduct Product { get; internal set; }
+        /// <summary>Set by the store adapter when the purchase is a subscription and the store told its dates.</summary>
+        public IapSubscription? Subscription { get; set; }
 
         public IapPurchase(string storeProductId, string transactionId, string receipt, bool isRestored = false)
         {
@@ -116,6 +118,16 @@ namespace GameCore.Services
         event Action<IapPurchase> Purchased;
         /// <summary>Store product id, status (Cancelled, Deferred or Failed), error text.</summary>
         event Action<string, IapStatus, string> PurchaseFailed;
+
+        /// <summary>Trial and introductory price of a subscription. False when the store reports none.</summary>
+        bool TryGetSubscriptionOffer(string storeProductId, out IapSubscriptionOffer offer);
+        /// <summary>Asks the store again what the player owns. The answer arrives through <see cref="SubscriptionsFetched"/>.</summary>
+        void RefreshSubscriptions();
+        /// <summary>
+        /// EVERY subscription that is active for this store account; one that is missing has ended. Do not raise it when the
+        /// store could not answer.
+        /// </summary>
+        event Action<IReadOnlyList<IapSubscription>> SubscriptionsFetched;
     }
 
     public enum ReceiptVerdict : byte
@@ -146,14 +158,26 @@ namespace GameCore.Services
         bool IsPurchasing { get; }
         event Action Ready;
         event Action<IapPurchase> Delivered;
+        /// <summary>An owned product or a subscription was gained or lost.</summary>
         event Action OwnershipChanged;
+        /// <summary>The id of a subscription that started, changed (renewed, cancelled) or ended.</summary>
+        event Action<string> SubscriptionChanged;
+        /// <summary>True while any product marked Removes Ads is owned or subscribed.</summary>
+        bool HasNoAds { get; }
 
         /// <summary>Call once at startup, when the player's save is loaded. Purchases wait until then.</summary>
         void SetDelivery(IapDelivery delivery);
         UniTask InitializeAsync(CancellationToken ct = default);
         bool TryGetPrice(string productId, out IapPrice price);
-        /// <summary>Permanent products only. Subscriptions expire, so ask the store or your server about them.</summary>
+        /// <summary>Permanent products only; for subscriptions use <see cref="IsSubscribed"/>.</summary>
         bool IsOwned(string productId);
+        /// <summary>
+        /// Also answers offline, from the last known end of the paid period plus one day for a renewal that could not be seen.
+        /// </summary>
+        bool IsSubscribed(string productId);
+        bool TryGetSubscription(string productId, out IapSubscription subscription);
+        /// <summary>Trial and introductory price, for the shop screen.</summary>
+        bool TryGetSubscriptionOffer(string productId, out IapSubscriptionOffer offer);
         UniTask<IapResult> PurchaseAsync(string productId, CancellationToken ct = default);
         UniTask<bool> RestoreAsync(CancellationToken ct = default);
     }

@@ -30,6 +30,23 @@ namespace GameCore.Services.Google
         })?.Trim();
     }
 
+    /// <summary>Extra ad units with a price floor, best first. They are tried before the normal unit.</summary>
+    [Serializable]
+    public sealed class AdMobFloors
+    {
+        public List<string> Interstitial = new();
+        public List<string> Rewarded = new();
+        public List<string> AppOpen = new();
+
+        internal List<string> Get(AdFormat format) => format switch
+        {
+            AdFormat.Interstitial => Interstitial,
+            AdFormat.Rewarded => Rewarded,
+            AdFormat.AppOpen => AppOpen,
+            _ => null
+        };
+    }
+
     /// <summary>Look of native ads, so they match the game.</summary>
     [Serializable]
     public sealed class AdMobNativeStyle
@@ -49,7 +66,12 @@ namespace GameCore.Services.Google
     {
         public AdMobUnits Android;
         public AdMobUnits IOS;
+        [Tooltip("Optional units with a high eCPM floor, tried first from top to bottom. Each one adds loading time; two are usually enough.")]
+        public AdMobFloors AndroidFloors = new();
+        public AdMobFloors IOSFloors = new();
         public AdPosition BannerPosition = AdPosition.Bottom;
+        [Tooltip("The banner opens larger and the player can fold it. Only for Top and Bottom.")]
+        public bool CollapsibleBanner;
         public AdMobNativeStyle NativeStyle = new();
         [Tooltip("Use Google's public test ads in the Editor and in development builds. Clicking real ads while testing can get the account suspended.")]
         public bool TestAdsInDevelopment = true;
@@ -89,7 +111,55 @@ namespace GameCore.Services.Google
             }
         }
 
+        /// <summary>Units to try for one load: floors first, then the normal unit.</summary>
+        internal List<string> UnitsToTry(AdFormat format)
+        {
+            var units = new List<string>();
+            if (!(TestAdsInDevelopment && SimulatedServices.Allowed))
+            {
+#if UNITY_IOS
+                List<string> floors = IOSFloors.Get(format);
+#else
+                List<string> floors = AndroidFloors.Get(format);
+#endif
+                if (floors != null)
+                    foreach (string id in floors) if (!string.IsNullOrWhiteSpace(id)) units.Add(id.Trim());
+            }
+            units.Add(Units.Get(format));
+            return units;
+        }
+
         public override void Install(ServiceContainer container) =>
             container.RegisterSingleton<IAdsProvider>(_ => new AdMobProvider(this));
+
+        public override void Validate(List<ServicesProblem> problems)
+        {
+#if UNITY_IOS
+            AdMobUnits units = IOS;
+            AdMobFloors floors = IOSFloors;
+#else
+            AdMobUnits units = Android;
+            AdMobFloors floors = AndroidFloors;
+#endif
+            var seen = new Dictionary<string, AdFormat>();
+            bool any = false;
+            foreach (AdFormat format in (AdFormat[])Enum.GetValues(typeof(AdFormat)))
+            {
+                Check(format, units.Get(format));
+                if (floors.Get(format) != null) foreach (string id in floors.Get(format)) Check(format, id?.Trim());
+            }
+            if (!any) problems.Add(new ServicesProblem(ProblemLevel.Error, "No ad unit id for this platform, so release builds show no ads."));
+
+            void Check(AdFormat format, string id)
+            {
+                if (string.IsNullOrEmpty(id)) return;
+                any = true;
+                if (id.Contains("~")) problems.Add(new ServicesProblem(ProblemLevel.Error, $"AdMob {format}: '{id}' is an app id. Ad unit ids contain '/'."));
+                else if (!System.Text.RegularExpressions.Regex.IsMatch(id, @"^ca-app-pub-\d{16}/\d{10}$")) problems.Add(new ServicesProblem(ProblemLevel.Error, $"AdMob {format}: '{id}' does not look like an ad unit id."));
+                else if (id.Contains("3940256099942544")) problems.Add(new ServicesProblem(ProblemLevel.Error, $"AdMob {format}: this is Google's test id. A release build would earn nothing."));
+                if (seen.TryGetValue(id, out AdFormat other)) problems.Add(new ServicesProblem(ProblemLevel.Error, $"{format} and {other} use the same ad unit id."));
+                else seen[id] = format;
+            }
+        }
     }
 }

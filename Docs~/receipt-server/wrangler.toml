@@ -1,0 +1,15 @@
+name = "receipt-server"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+
+[vars]
+GOOGLE_PACKAGE_NAME = "com.example.game"
+APPLE_BUNDLE_ID = "com.example.game"
+# "false" refuses TestFlight and App Review purchases.
+APPLE_ALLOW_SANDBOX = "true"
+
+# Secrets never belong in this file. Set them with "npx wrangler secret put NAME":
+#   GOOGLE_SERVICE_ACCOUNT   the whole JSON key file of the service account
+#   APPLE_ISSUER_ID
+#   APPLE_KEY_ID
+#   APPLE_PRIVATE_KEY        the content of the .p8 file

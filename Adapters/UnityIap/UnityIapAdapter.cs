@@ -28,6 +28,7 @@ namespace GameCore.Services.UnityIap
 
         public event Action<IapPurchase> Purchased;
         public event Action<string, IapStatus, string> PurchaseFailed;
+        public event Action<IReadOnlyList<IapSubscription>> SubscriptionsFetched;
 
         public async UniTask InitializeAsync(IReadOnlyList<IapProduct> products, CancellationToken ct)
         {
@@ -70,6 +71,26 @@ namespace GameCore.Services.UnityIap
             return data != null;
         }
 
+        public void RefreshSubscriptions() => _store?.FetchPurchases();
+
+        public bool TryGetSubscriptionOffer(string storeProductId, out IapSubscriptionOffer offer)
+        {
+            offer = default;
+            ProductMetadata data = _store?.GetProductById(storeProductId)?.metadata;
+            if (data == null) return false;
+
+            GoogleProductMetadata google = data.GetGoogleProductMetadata();
+            if (google != null)
+            {
+                offer = new IapSubscriptionOffer(IapPeriod.Parse(google.subscriptionPeriod), IapPeriod.Parse(google.freeTrialPeriod),
+                    google.introductoryPrice, IapPeriod.Parse(google.introductoryPricePeriod), google.introductoryPriceCycles);
+                return !offer.Period.IsEmpty;
+            }
+
+            Dictionary<string, string> apple = _store.AppleStoreExtendedProductService?.GetIntroductoryPriceDictionary();
+            return apple != null && apple.TryGetValue(storeProductId, out string json) && AppleIntroOffer.TryParse(json, out offer);
+        }
+
         public void StartPurchase(string storeProductId)
         {
             if (_store?.GetProductById(storeProductId) == null)
@@ -108,7 +129,7 @@ namespace GameCore.Services.UnityIap
         {
             string transaction = order.Info.TransactionID;
             if (!string.IsNullOrEmpty(transaction)) _pending[transaction] = order;
-            Purchased?.Invoke(new IapPurchase(ProductId(order), transaction, order.Info.Receipt));
+            Purchased?.Invoke(new IapPurchase(ProductId(order), transaction, order.Info.Receipt) { Subscription = SubscriptionOf(order) });
         }
 
         private void OnPurchasesFetched(Orders orders)
@@ -117,9 +138,53 @@ namespace GameCore.Services.UnityIap
             foreach (ConfirmedOrder order in orders.ConfirmedOrders)
             {
                 Product product = ProductOf(order);
-                if (product == null || product.definition.type == ProductType.Consumable) continue;
-                Purchased?.Invoke(new IapPurchase(product.definition.id, order.Info.TransactionID, order.Info.Receipt, isRestored: true));
+                if (product == null || product.definition.type == ProductType.Consumable || HasEnded(InfoOf(order))) continue;
+                Purchased?.Invoke(new IapPurchase(product.definition.id, order.Info.TransactionID, order.Info.Receipt, isRestored: true)
+                {
+                    Subscription = SubscriptionOf(order)
+                });
             }
+
+            var subscriptions = new List<IapSubscription>();
+            foreach (Order order in orders.ConfirmedOrders.Cast<Order>().Concat(orders.PendingOrders))
+            {
+                if (ProductOf(order)?.definition.type != ProductType.Subscription || HasEnded(InfoOf(order))) continue;
+                subscriptions.Add(SubscriptionOf(order) ?? new IapSubscription(ProductId(order), DateTime.MinValue));
+            }
+            SubscriptionsFetched?.Invoke(subscriptions);
+        }
+
+        private static SubscriptionInfo InfoOf(Order order)
+        {
+            string id = ProductOf(order)?.definition.storeSpecificId;
+            return order.Info.PurchasedProductInfo?.FirstOrDefault(i => i != null && i.productId == id)?.subscriptionInfo;
+        }
+
+        // Google Play only lists running subscriptions. Apple may list one that was refunded or has run out.
+        private static bool HasEnded(SubscriptionInfo info)
+        {
+            if (info == null) return false;
+#if UNITY_IOS || UNITY_TVOS || UNITY_STANDALONE_OSX
+            if (info.IsCancelled() == Result.True) return true;
+#endif
+            return ExpiryOf(info) > DateTime.MinValue && info.IsExpired() == Result.True;
+        }
+
+        private static IapSubscription? SubscriptionOf(Order order)
+        {
+            if (ProductOf(order)?.definition.type != ProductType.Subscription) return null;
+            SubscriptionInfo info = InfoOf(order);
+            if (info == null || HasEnded(info)) return null;
+            return new IapSubscription(ProductId(order), ExpiryOf(info), info.IsFreeTrial() == Result.True, info.IsIntroductoryPricePeriod() == Result.True,
+                info.IsAutoRenewing() != Result.False);
+        }
+
+        // Unity answers 1970 or nothing when the period is unknown.
+        private static DateTime ExpiryOf(SubscriptionInfo info)
+        {
+            DateTime date = info.GetExpireDate();
+            if (date.Year < 2000) return DateTime.MinValue;
+            return date.Kind == DateTimeKind.Local ? date.ToUniversalTime() : DateTime.SpecifyKind(date, DateTimeKind.Utc);
         }
 
         private void OnPurchasesFetchFailed(PurchasesFetchFailureDescription failure) =>

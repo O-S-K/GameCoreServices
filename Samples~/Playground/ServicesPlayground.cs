@@ -23,6 +23,11 @@ namespace GameCore.Services.Samples
         private IIapService _iap;
         private IConsentService _consent;
         private IRemoteConfigService _remote;
+        private IAnalyticsService _analytics;
+        private ICrashService _crash;
+        private IOfferService _offers;
+        private IAdBreakService _breaks;
+        private int _countdown;
         private int _gems;
         private bool _busy;
         private bool _ready;
@@ -43,6 +48,12 @@ namespace GameCore.Services.Samples
             foreach (AdFormat view in Views) settings.Ads.Placements.Add(new AdPlacement { Id = "demo_" + view, Format = view });
             settings.Products.Add(new IapProduct { Id = "gems_100" });
             settings.Products.Add(new IapProduct { Id = "no_ads", Type = IapProductType.NonConsumable, RemovesAds = true });
+            settings.Products.Add(new IapProduct { Id = "vip", Type = IapProductType.Subscription, RemovesAds = true });
+            settings.Products.Add(new IapProduct { Id = "gems_100_full_price" });
+            settings.Offers.Offers.Add(new OfferDefinition { Id = "starter", ProductId = "gems_100", OriginalProductId = "gems_100_full_price", MinLevel = 2, DurationMinutes = 10 });
+            settings.Ads.LevelRules.Add(new AdLevelRule { FromLevel = 0, IntervalSeconds = 10, EveryLevels = 2 });
+            settings.Revenue.AdBreak.Enabled = true;
+            settings.Revenue.AdBreak.IntervalSeconds = 30;
             container.Install(new GameServicesInstaller(settings));
         }
 
@@ -52,6 +63,13 @@ namespace GameCore.Services.Samples
             _iap = root.Resolve<IIapService>();
             _consent = root.Resolve<IConsentService>();
             _remote = root.Resolve<IRemoteConfigService>();
+            _analytics = root.Resolve<IAnalyticsService>();
+            _crash = root.Resolve<ICrashService>();
+            _offers = root.Resolve<IOfferService>();
+            _breaks = root.Resolve<IAdBreakService>();
+            _offers.Started += o => Print($"Offer started: {o.Id}");
+            _breaks.Countdown += seconds => _countdown = seconds;
+            gameObject.AddComponent<ServicesDebugPanel>();
             _iap.SetDelivery(GiveAsync);
 
             BootReport report = await root.Resolve<GameServicesBoot>().RunAsync(root.Resolve<IEventBus>(), ct);
@@ -72,12 +90,13 @@ namespace GameCore.Services.Samples
             if ((_ads != null && _ads.IsShowing) || (_consent != null && _consent.IsFormOpen)) return;
             float scale = Mathf.Min(Screen.height / 720f, Screen.width / 480f);
             GUI.matrix = Matrix4x4.Scale(new Vector3(scale, scale, 1f));
+            GUI.DrawTexture(new Rect(0, 0, 480, 720), Texture2D.whiteTexture, ScaleMode.StretchToFill, false, 0f, new Color(0.1f, 0.11f, 0.15f), 0f, 0f);
             GUILayout.BeginArea(new Rect(20, 10, 440, 700));
             if (!_ready) GUILayout.Label("Starting... (answer the consent form if one is open)");
             else
             {
                 ConsentState c = _consent.State;
-                GUILayout.Label($"Gems: {_gems}    No Ads: {(_iap.IsOwned("no_ads") ? "owned" : "no")}");
+                GUILayout.Label($"Gems: {_gems}    No Ads: {(_iap.IsOwned("no_ads") ? "owned" : "no")}    VIP: {(_iap.TryGetSubscription("vip", out IapSubscription vip) ? "until " + vip.ExpiresAtUtc.ToLocalTime().ToString("HH:mm") : "no")}");
                 GUILayout.Label($"Consent: {c.Status}, ads {OnOff(c.CanRequestAds)}, analytics {OnOff(c.AnalyticsAllowed)}, personalized {OnOff(c.PersonalizedAdsAllowed)}");
             }
             GUI.enabled = _ready && !_busy;
@@ -91,8 +110,43 @@ namespace GameCore.Services.Samples
             foreach (AdFormat view in Views) ViewToggle(view);
             GUILayout.EndHorizontal();
             GUILayout.Space(6);
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button($"Finish level {(_ready ? _ads.PlayerLevel : 0)}")) FinishLevel();
+            bool playing = _ready && _breaks.IsRunning;
+            if (GUILayout.Button(_countdown > 0 ? $"Ad in {_countdown}" : playing ? $"Playing, ad break in {_breaks.SecondsUntilBreak:0}s" : "Start playing (ad breaks)"))
+            {
+                if (playing) _breaks.Stop();
+                else _breaks.Start();
+            }
+            GUILayout.EndHorizontal();
+            GUILayout.Space(6);
+            if (_ready && _offers.IsActive("starter") && _offers.TryGetPrices("starter", out OfferPrices offer)
+                && GUILayout.Button($"OFFER 100 gems: {offer.Price.PriceText} instead of {offer.Original.PriceText} (-{offer.DiscountPercent}%), {_offers.GetTimeLeft("starter"):mm\\:ss}"))
+                Run(BuyOfferAsync());
+            GUILayout.BeginHorizontal();
             if (GUILayout.Button("Buy 100 gems")) Run(BuyAsync("gems_100"));
+            if (GUILayout.Button("Subscribe to VIP (5 min)")) Run(BuyAsync("vip"));
+            GUILayout.EndHorizontal();
             if (GUILayout.Button("Buy No Ads (kept after Play Mode)")) Run(BuyAsync("no_ads"));
+
+            if (_ready)
+            {
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button("Send test event"))
+                {
+                    _analytics.Log("playground_test", new AnalyticsParam("gems", _gems));
+                    Print("Event playground_test sent to analytics");
+                }
+                if (GUILayout.Button(_crash.IsActive ? "Report test error" : "Report test error [crash reports off]"))
+                {
+                    try { throw new System.InvalidOperationException("Playground test error"); }
+                    catch (System.Exception ex) { _crash.RecordException(ex); }
+                    Print("Error recorded. It is uploaded at the next start.");
+                }
+                if (GUILayout.Button("Crash the app")) UnityEngine.Diagnostics.Utils.ForceCrash(UnityEngine.Diagnostics.ForcedCrashCategory.Abort);
+                GUILayout.EndHorizontal();
+                GUILayout.Label($"Remote config welcome_text: {_remote.GetString("welcome_text", "(not set)")}  ({_remote.GetSource("welcome_text")})");
+            }
 
             GUILayout.Space(6);
             if (_ready)
@@ -177,6 +231,20 @@ namespace GameCore.Services.Samples
             Print($"Buy {product}: {result.Status}");
         }
 
+        private async UniTask BuyOfferAsync()
+        {
+            IapResult result = await _offers.BuyAsync("starter");
+            Print($"Offer: {result.Status}");
+        }
+
+        private void FinishLevel()
+        {
+            _analytics.LevelComplete(_ads.PlayerLevel, 30f);
+            _ads.LevelFinished();
+            _ads.PlayerLevel++; // also starts offers for this level
+            Print($"Level finished. Interstitial: {Reason(AdFormat.Interstitial, "level_end")}");
+        }
+
         private void Run(UniTask task) => RunAsync(task).Forget();
 
         private async UniTaskVoid RunAsync(UniTask task)
@@ -189,7 +257,7 @@ namespace GameCore.Services.Samples
         private void Print(string line)
         {
             _lines.Add(line);
-            if (_lines.Count > 8) _lines.RemoveAt(0);
+            if (_lines.Count > 6) _lines.RemoveAt(0);
         }
     }
 }

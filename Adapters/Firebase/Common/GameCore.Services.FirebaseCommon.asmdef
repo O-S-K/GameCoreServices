@@ -1,0 +1,24 @@
+{
+  "name": "GameCore.Services.FirebaseCommon",
+  "rootNamespace": "GameCore.Services.FirebaseSdk",
+  "references": [
+    "GameCore.Services",
+    "GameCore.Core",
+    "UniTask"
+  ],
+  "includePlatforms": [
+    "Android",
+    "Editor",
+    "iOS"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [
+    "GAMECORE_SDK_FIREBASE_ANALYTICS || GAMECORE_SDK_FIREBASE_CRASHLYTICS || GAMECORE_SDK_FIREBASE_CONFIG"
+  ],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

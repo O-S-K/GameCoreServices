@@ -25,6 +25,17 @@ namespace GameCore.Services.AppsFlyerAdapters
 
         public override void Install(ServiceContainer container) =>
             container.RegisterCollectionItem<IAnalyticsProvider>(_ => new AppsFlyerProvider(this));
+
+        public override void Validate(List<ServicesProblem> problems)
+        {
+            if (string.IsNullOrWhiteSpace(DevKey)) problems.Add(new ServicesProblem(ProblemLevel.Error, "the dev key is empty."));
+#if UNITY_IOS
+            string id = (IosAppId ?? "").Trim();
+            bool digits = id.Length > 0;
+            for (int i = 0; i < id.Length; i++) digits &= char.IsDigit(id[i]);
+            if (!digits) problems.Add(new ServicesProblem(ProblemLevel.Error, "the iOS app id must be the digits of the App Store id, without 'id'."));
+#endif
+        }
     }
 
     internal sealed class AppsFlyerProvider : IAnalyticsProvider
