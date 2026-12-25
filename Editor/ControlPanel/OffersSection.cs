@@ -44,7 +44,7 @@ namespace GameCore.Services.Editor
         protected override string CodeSnippet(SerializedProperty item)
         {
             string id = item.FindPropertyRelative("Id").stringValue;
-            return $"var offers = Core.Get<IOfferService>();\nif (offers.IsActive(\"{id}\") && offers.TryGetPrices(\"{id}\", out OfferPrices prices))\n    Show(prices.Price.PriceText, prices.DiscountPercent, offers.GetTimeLeft(\"{id}\"));\nIapResult result = await offers.BuyAsync(\"{id}\");";
+            return $"var offers = Core.Get<IOfferService>();\nif (offers.IsActive(\"{id}\") && offers.TryGetPrices(\"{id}\", out OfferPrices prices))\n    Show(prices.Price.PriceText, prices.DiscountPercent, offers.GetTimeLeft(\"{id}\"));\noffers.Buy(\"{id}\", status => ShowMessage(status));";
         }
     }
 

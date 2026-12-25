@@ -24,7 +24,7 @@ Game code talks to one set of interfaces; each SDK sits behind a small adapter, 
 protected override async UniTask OnBootCompletedAsync(IServiceScope root, CancellationToken ct)
 {
     // Load the player's save first, then say how purchased items are given.
-    Core.Get<IIapService>().SetDelivery(GiveItemAsync);
+    Core.Get<IIapService>().OnGiveItem(GiveItemAsync);
 
     var pipeline = new AsyncBootPipeline(Core.Events, Core.Log);
     Core.Get<GameServicesBoot>().AddTo(pipeline);
@@ -56,13 +56,26 @@ var ads = Core.Get<IAdsService>();
 ads.PlayerLevel = level;
 
 reviveButton.interactable = ads.CanShow(AdFormat.Rewarded, "revive_player");
-AdResult result = await ads.ShowRewardedAsync("revive_player");
-if (result.Rewarded) Revive();
+ads.ShowRewarded("revive_player", status =>
+{
+    if (status == AdStatus.Rewarded) Revive();
+    else if (status == AdStatus.NotReady) ShowToast("No ad yet, try again later");
+});
 
-await ads.ShowInterstitialAsync("level_end"); // returns at once when a rule blocks it; see result.BlockReason
+ads.ShowInterstitial("level_end", _ => LoadNextLevel()); // go on whatever the status is
 ```
 
-- **App open:** on the loading screen, `if (await ads.WaitUntilReadyAsync(AdFormat.AppOpen, "app_start", 4f)) await ads.ShowAppOpenAsync("app_start");`.
+| `AdStatus` | Meaning |
+|---|---|
+| `Rewarded` | Watched to the end: give the reward |
+| `Closed` | Shown and closed, without a reward |
+| `NotReady` | Not loaded yet or blocked by a rule; `ads.GetBlockReason` tells which |
+| `Failed` | The ad did not open |
+
+- The callback runs exactly once on the main thread. Lines after the call do not wait for it. If the object may be destroyed meanwhile, start with `if (this == null) return;`.
+- Every callback method also has an `Async` version for `await`, with the full result, e.g. `ShowRewardedAsync`.
+
+- **App open:** on the loading screen, `ads.ShowAppOpen("app_start", 4f, _ => EnterGame());`.
   Turn on *App Open On Resume* to show one when the player comes back. It is skipped after an ad, a purchase window or the consent form;
   set `HoldAppOpenOnResume` while your game opens a share sheet or a browser.
 - **Banner, MREC, native:** `ads.ShowView(AdFormat.Native, "shop", AdViewLayout.Over(slot))` and `ads.HideView(AdFormat.Native)`. They keep
@@ -94,29 +107,39 @@ can look for players with that value. Only revenue reported in USD is counted.
 ## In-app purchases
 
 ```csharp
-async UniTask<bool> GiveItemAsync(IapPurchase purchase, CancellationToken ct)
+async UniTask<bool> GiveItemAsync(IapPurchase purchase)
 {
     if (save.Transactions.Contains(purchase.TransactionId)) return true; // already given
     if (purchase.Product.Id == "gems_100") save.Gems += 100;
     save.Transactions.Add(purchase.TransactionId);
-    return await Core.Storage.SaveAsync("profile", save, ct: ct);          // true only when it is on disk
+    return await Core.Storage.SaveAsync("profile", save);   // true only when it is on disk
 }
 
-IapResult result = await Core.Get<IIapService>().PurchaseAsync("gems_100");
+Core.Get<IIapService>().Purchase("gems_100", status =>            // for messages only
+{
+    if (status == BuyStatus.Success) RefreshGems();
+    else if (status == BuyStatus.Pending) ShowToast("In progress, you get it later");
+    else if (status == BuyStatus.NotReady) ShowToast("No connection to the store");
+    else if (status == BuyStatus.Failed) ShowToast("Purchase failed");
+});
 ```
+
+`BuyStatus`: `Success`, `Pending` (given later through `OnGiveItem`), `Cancelled`, `NotReady` (the store cannot be reached), `Failed`.
 
 - The store is told about the delivery only after your callback returned true. After a crash, the purchase comes back at the next launch.
 - **Keep the transaction id in the same save as the item**, as above. It closes the last gap: the app being killed right after your save.
 - **Receipt check:** add the *Receipt Server* adapter with the address of your server. A sample Cloudflare Worker for Google Play and the App Store is in
   [Docs~/receipt-server](Docs~/receipt-server/README.md); it has not been tested against the live stores. Without an answer, the purchase waits and is checked again later.
 - Products marked *Removes Ads* turn off interstitials and banners while they are owned or subscribed to. Rewarded ads stay.
+- **Refunds:** a permanent product such as `no_ads` is taken back when the store has not listed it at three launches in a row, because Google Play errors can look like an empty list. `OwnershipChanged` is raised; unlock such items with `IsOwned`, not only with your own save.
+- When the store never answers, `Purchase` reports `Pending` after two minutes and the player can buy again. A late purchase is still given.
 
 ### Subscriptions
 ```csharp
 if (iap.TryGetSubscription("vip", out IapSubscription vip)) Show(vip.ExpiresAtUtc, vip.IsFreeTrial, vip.IsCancelled);
 iap.SubscriptionChanged += id => RefreshVip(iap.IsSubscribed(id));
 ```
-Give the benefit while `IsSubscribed` is true, not in the delivery callback. Offline, a subscription stays active until its end plus one day.
+Give the benefit while `IsSubscribed` is true, not in the delivery callback. When the store cannot be reached or does not list it, a subscription stays active until its end plus one day. It ends earlier when it is missing at three launches in a row, e.g. after a refund.
 On Google Play the end date is estimated on the device; use the receipt server when it must be exact.
 
 ### Timed offers
@@ -124,7 +147,7 @@ On Google Play the end date is estimated on the device; use the receipt server w
 var offers = Core.Get<IOfferService>();
 if (offers.TryGetPrices("starter", out OfferPrices p))
     Show(p.Price.PriceText, p.HasDiscount ? p.Original.PriceText : "", p.DiscountPercent, offers.GetTimeLeft("starter"));
-await offers.BuyAsync("starter");
+offers.Buy("starter", status => { if (status == BuyStatus.Success) CloseOffer(); });
 ```
 Offers start at a level or with `TryStart`, end by themselves and come back after a cooldown. The crossed-out price is the price of another product that is
 really sold in the store, so the discount is never made up. Moving the device clock back does not extend an offer.
@@ -132,12 +155,13 @@ really sold in the store, so the discount is never made up. Moving the device cl
 ## Live operations
 
 ```csharp
-await Core.Get<IReviewService>().RequestAsync("level_10_won");          // asks only when the rules allow it
+Core.Get<IReviewService>().Rate("level_10_won");                        // asks only when the rules allow it
 
 var update = Core.Get<IAppUpdateService>();
 if (update.ShouldPrompt) ShowUpdatePopup(canClose: update.State != AppUpdateState.Required);
 
-await Core.Get<INotificationService>().RequestPermissionAsync();        // explain the benefit first
+Core.Get<INotificationService>().RequestPermission(allowed => toggle.isOn = allowed); // explain the benefit first
+Core.Get<IConnectivityService>().CheckInternet(online => offlineIcon.SetActive(!online));
 Core.Get<IConnectivityService>().Changed += online => offlineIcon.SetActive(!online);
 int day = Core.Get<ISessionService>().DaysSinceInstall;
 ```

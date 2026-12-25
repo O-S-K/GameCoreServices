@@ -136,14 +136,45 @@ namespace GameCore.Services.Tests
         }
 
         [Test]
-        public void StoreAnswerWinsOverTheSavedOne()
+        public void AnEmptyAnswerDoesNotTakeAPaidSubscription()
         {
             Subscribe(30).Dispose();
-            IapService iap = Launch();
-            Assert.IsTrue(iap.IsSubscribed("vip"));
-            _store.RefreshSubscriptions(); // empty list: refunded or ended
-            Assert.IsFalse(iap.IsSubscribed("vip"));
+            _changes.Clear();
+            Assert.IsTrue(LaunchWithoutListing().IsSubscribed("vip"));
+            IapService iap = LaunchWithoutListing();
+            Assert.IsTrue(iap.IsSubscribed("vip"), "could be an error of the store");
+            Assert.IsEmpty(_changes);
+
+            _store.Subscriptions.Add(Vip(30));
+            _store.RefreshSubscriptions();
+            Assert.IsTrue(LaunchWithoutListing().IsSubscribed("vip"), "listed again: counting starts over");
+            Assert.IsTrue(LaunchWithoutListing().IsSubscribed("vip"));
+
+            _ownership = 0;
+            Assert.IsFalse(LaunchWithoutListing().IsSubscribed("vip"), "refunded");
+            Assert.AreEqual(1, _ownership);
             Assert.IsFalse(Launch(offline: true).IsSubscribed("vip"), "also forgotten on the device");
+        }
+
+        private IapService LaunchWithoutListing()
+        {
+            IapService iap = Launch();
+            _store.RefreshSubscriptions();
+            _store.RefreshSubscriptions(); // asked twice in one launch counts once
+            return iap;
+        }
+
+        [Test]
+        public void ASubscriptionThatIsNotListedEndsWithItsPaidPeriod()
+        {
+            IapService iap = Subscribe(7);
+            _store.Subscriptions.Clear();
+            _clock.Advance(7.5 * Day);
+            Assert.IsTrue(iap.IsSubscribed("vip"), "one day for a renewal that could not be seen");
+            _changes.Clear();
+            _clock.Advance(1 * Day);
+            Assert.IsFalse(iap.IsSubscribed("vip"));
+            CollectionAssert.Contains(_changes, "vip-");
         }
 
         [Test]
@@ -393,13 +424,26 @@ namespace GameCore.Services.Tests
         public void PaymentFinishedAfterTheEndStillCounts()
         {
             OfferService offers = Launch();
+            _clock.Advance(offers.GetTimeLeft("starter").TotalSeconds - 10);
             var buy = offers.BuyAsync("starter");
-            _clock.Advance(3 * Hour);
+            _clock.Advance(60);
             Assert.IsFalse(offers.IsActive("starter"));
             _store.Send("pack", "t1");
             Assert.IsTrue(buy.GetAwaiter().GetResult().IsSuccess);
             CollectionAssert.Contains(_log, "buy starter");
             Assert.AreEqual(IapStatus.NotReady, offers.BuyAsync("starter").GetAwaiter().GetResult().Status, "no new purchase after the end");
+        }
+
+        [Test]
+        public void PaymentReportedLongAfterTheEndStillCounts()
+        {
+            OfferService offers = Launch();
+            var buy = offers.BuyAsync("starter");
+            _clock.Advance(3 * Hour);
+            Assert.IsFalse(offers.IsActive("starter"));
+            Assert.AreEqual(IapStatus.PendingDelivery, buy.GetAwaiter().GetResult().Status, "the store did not answer");
+            _store.Send("pack", "t1");
+            CollectionAssert.Contains(_log, "buy starter");
         }
 
         [Test]
@@ -463,7 +507,7 @@ namespace GameCore.Services.Tests
             store.RefreshSubscriptions();
             Assert.IsTrue(ads.NoAds);
             store.Subscriptions.Clear();
-            store.RefreshSubscriptions();
+            clock.Advance(TimeSpan.FromDays(9).TotalSeconds);
             Assert.IsFalse(ads.NoAds, "ads come back when the subscription ends");
             ads.NoAds = true;
             store.RefreshSubscriptions();

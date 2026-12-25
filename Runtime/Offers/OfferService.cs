@@ -46,6 +46,8 @@ namespace GameCore.Services
         private readonly CancellationTokenSource _lifetime = new();
         private List<Offer> _active = new();
         private string _buying;
+        /// <summary>The offer whose payment the store has not finished yet.</summary>
+        private string _unfinished;
         private bool _started;
         private bool _refreshing;
         private int _playerLevel;
@@ -155,7 +157,12 @@ namespace GameCore.Services
 
             // Keeps the purchase tied to this offer even when the time runs out while the payment window is open.
             _buying = offerId;
-            try { return await _iap.PurchaseAsync(offer.ProductId, ct); }
+            try
+            {
+                IapResult result = await _iap.PurchaseAsync(offer.ProductId, ct);
+                if (result.Status is IapStatus.PendingDelivery or IapStatus.Deferred) _unfinished = offerId;
+                return result;
+            }
             finally { _buying = null; }
         }
 
@@ -187,6 +194,12 @@ namespace GameCore.Services
         {
             if (productId == null) return null;
             if (_buying != null && _config.Find(_buying)?.ProductId == productId) return Find(_buying);
+            if (_unfinished != null && _config.Find(_unfinished)?.ProductId == productId)
+            {
+                State late = Find(_unfinished);
+                _unfinished = null;
+                return late;
+            }
             // A purchase finished after a restart: count it for the running offer that sells the product.
             for (int i = 0; i < _active.Count; i++)
                 if (_active[i].Definition.ProductId == productId) return Find(_active[i].Id);

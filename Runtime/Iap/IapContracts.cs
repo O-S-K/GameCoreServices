@@ -78,6 +78,7 @@ namespace GameCore.Services
         /// <summary>Paid later, e.g. cash payment or parental approval. The item is delivered when the store reports it.</summary>
         Deferred,
         Failed,
+        /// <summary>The store is not connected, e.g. no internet.</summary>
         NotReady,
         UnknownProduct,
         AlreadyOwned,
@@ -116,7 +117,7 @@ namespace GameCore.Services
         UniTask<bool> RestoreAsync(CancellationToken ct);
 
         event Action<IapPurchase> Purchased;
-        /// <summary>Store product id, status (Cancelled, Deferred or Failed), error text.</summary>
+        /// <summary>Store product id, status (Cancelled, Deferred, NotReady or Failed), error text.</summary>
         event Action<string, IapStatus, string> PurchaseFailed;
 
         /// <summary>Trial and introductory price of a subscription. False when the store reports none.</summary>
@@ -124,10 +125,20 @@ namespace GameCore.Services
         /// <summary>Asks the store again what the player owns. The answer arrives through <see cref="SubscriptionsFetched"/>.</summary>
         void RefreshSubscriptions();
         /// <summary>
-        /// EVERY subscription that is active for this store account; one that is missing has ended. Do not raise it when the
+        /// EVERY subscription that is active for this store account. One that is missing keeps running until the end of its paid
+        /// period plus one day, or until it was missing at three launches in a row. Do not raise it when the
         /// store could not answer.
         /// </summary>
         event Action<IReadOnlyList<IapSubscription>> SubscriptionsFetched;
+    }
+
+    /// <summary>Optional, for an <see cref="IIapProvider"/> that can list what the store account owns. Needed to notice refunds.</summary>
+    public interface IIapOwnership
+    {
+        /// <summary>
+        /// Store product ids of EVERY purchase the store lists for this account. Do not raise it when the store could not answer.
+        /// </summary>
+        event Action<IReadOnlyList<string>> OwnedFetched;
     }
 
     public enum ReceiptVerdict : byte
@@ -169,7 +180,10 @@ namespace GameCore.Services
         void SetDelivery(IapDelivery delivery);
         UniTask InitializeAsync(CancellationToken ct = default);
         bool TryGetPrice(string productId, out IapPrice price);
-        /// <summary>Permanent products only; for subscriptions use <see cref="IsSubscribed"/>.</summary>
+        /// <summary>
+        /// Permanent products only; for subscriptions use <see cref="IsSubscribed"/>. Becomes false after a refund, once the store
+        /// has not listed the product at three launches in a row.
+        /// </summary>
         bool IsOwned(string productId);
         /// <summary>
         /// Also answers offline, from the last known end of the paid period plus one day for a renewal that could not be seen.

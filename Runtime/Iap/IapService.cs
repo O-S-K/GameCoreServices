@@ -15,6 +15,10 @@ namespace GameCore.Services
     {
         internal const string LedgerKey = "iap_ledger";
         private const int MaxTransactions = 1000;
+        /// <summary>Google Play errors can reach us as an empty list, so one launch without the product is no proof of a refund.</summary>
+        internal const int LaunchesUntilRefunded = 3;
+        /// <summary>Seconds of running game, the time behind the payment window is not counted.</summary>
+        internal const int StoreAnswerSeconds = 120;
         private const float MaxSubscriptionWait = 6 * 3600f;
         /// <summary>How long a subscription keeps working after its known end while the store cannot be asked.</summary>
         public static readonly TimeSpan SubscriptionGrace = TimeSpan.FromDays(1);
@@ -24,6 +28,8 @@ namespace GameCore.Services
         {
             public List<string> Transactions = new();
             public List<string> Owned = new();
+            /// <summary>Owned products and running subscriptions the store did not list, one entry for each launch in a row.</summary>
+            public List<string> Missing = new();
             public List<SubscriptionRecord> Subscriptions = new();
             public long LatestUtcTicks;
         }
@@ -57,6 +63,9 @@ namespace GameCore.Services
         /// <summary>With a receipt validator: subscriptions whose receipt was accepted, and what the store said about the others.</summary>
         private readonly HashSet<string> _verified = new(StringComparer.Ordinal);
         private readonly Dictionary<string, IapSubscription> _unverified = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _boughtNow = new(StringComparer.Ordinal);
+        private bool _ownedChecked;
+        private bool _subscriptionsChecked;
         private bool _watching;
 
         private IapDelivery _delivery;
@@ -87,6 +96,7 @@ namespace GameCore.Services
             _ledger = store.TryLoad(LedgerKey, out Ledger saved) ? saved : new Ledger();
             _ledger.Transactions ??= new List<string>();
             _ledger.Owned ??= new List<string>();
+            _ledger.Missing ??= new List<string>();
             _ledger.Subscriptions ??= new List<SubscriptionRecord>();
             _utc = utc ?? new SystemUtcNow();
             _time = new TrustedTime(_utc, clock, TrustedTime.FromTicks(_ledger.LatestUtcTicks));
@@ -96,6 +106,7 @@ namespace GameCore.Services
             _provider.SubscriptionsFetched += OnSubscriptionsFetched;
             _provider.Purchased += OnPurchased;
             _provider.PurchaseFailed += OnPurchaseFailed;
+            if (_provider is IIapOwnership ownership) ownership.OwnedFetched += OnOwnedFetched;
         }
 
         public void SetDelivery(IapDelivery delivery)
@@ -180,7 +191,11 @@ namespace GameCore.Services
             IapProduct product = FindById(productId);
             if (product == null) return new IapResult(IapStatus.UnknownProduct, productId, "Not in the product catalog.");
             if (!IsReady) return new IapResult(IapStatus.NotReady, productId);
-            if (_delivery == null) return new IapResult(IapStatus.NotReady, productId, "Call SetDelivery before selling anything.");
+            if (_delivery == null)
+            {
+                _log?.Error("Call OnGiveItem before selling anything.", "Services");
+                return new IapResult(IapStatus.NotReady, productId, "Call OnGiveItem before selling anything.");
+            }
             if (product.Type == IapProductType.NonConsumable && IsOwned(productId)) return new IapResult(IapStatus.AlreadyOwned, productId);
             if (_confirmed.Contains(productId) && TryGetSubscription(productId, out IapSubscription current) && current.IsAutoRenewing)
                 return new IapResult(IapStatus.AlreadyOwned, productId);
@@ -192,10 +207,26 @@ namespace GameCore.Services
             LogIap("iap_start", product);
             try { _provider.StartPurchase(product.StoreId); }
             catch (Exception ex) { Finish(productId, IapStatus.Failed, ex.Message); }
+            GiveUpWaitingAsync(active, productId).Forget();
 
             // Cancelling stops the waiting only. A purchase that still goes through is delivered as usual.
             try { return await active.Task.AttachExternalCancellation(ct); }
             finally { if (_active == active) _active = null; }
+        }
+
+        // Some stores never answer. Without this, every later purchase would be refused as Busy until the next launch.
+        private async UniTaskVoid GiveUpWaitingAsync(UniTaskCompletionSource<IapResult> purchase, string productId)
+        {
+            try
+            {
+                for (int i = 0; i < StoreAnswerSeconds && _active == purchase; i++) await _clock.Delay(1f, _lifetime.Token);
+            }
+            catch (OperationCanceledException) { return; }
+            await UniTask.SwitchToMainThread();
+            if (_active != purchase) return;
+            _log?.Warn($"The store did not answer for '{productId}'.", "Services");
+            // Pending, not failed: the player may have paid, and then the item is still delivered when the store reports it.
+            Finish(productId, IapStatus.PendingDelivery, "The store did not answer.");
         }
 
         // "price", not "value": Google Analytics counts "value" as revenue, and purchases are already reported on their own.
@@ -235,10 +266,11 @@ namespace GameCore.Services
 
         private void OnPurchaseFailed(string storeProductId, IapStatus status, string error) => ServicesMainThread.Post(() =>
         {
-            string id = FindByStoreId(storeProductId)?.Id ?? storeProductId;
+            // A store may not tell which product failed; then it is the one being bought.
+            string id = FindByStoreId(storeProductId)?.Id ?? (string.IsNullOrEmpty(storeProductId) ? _activeProductId ?? "" : storeProductId);
             ServicesMonitor.Record(MonitorKind.Iap, $"Purchase {status}", $"{id} {error}", status == IapStatus.Failed);
-            if (status == IapStatus.Failed) _log?.Warn($"Purchase of '{id}' failed: {error}", "Services");
-            IapProduct failed = FindByStoreId(storeProductId);
+            if (status is IapStatus.Failed or IapStatus.NotReady) _log?.Warn($"Purchase of '{id}' failed: {error}", "Services");
+            IapProduct failed = FindById(id);
             var reason = new AnalyticsParam("reason", status.ToString().ToLowerInvariant());
             if (failed != null) LogIap("iap_fail", failed, reason);
             else _analytics?.Log("iap_fail", new AnalyticsParam("product", id), reason);
@@ -278,9 +310,11 @@ namespace GameCore.Services
             if (_ledger.Transactions.Contains(purchase.TransactionId))
             {
                 // Delivered before, but the app stopped before the store heard about it.
-                if (AddOwned(product)) SaveLedger();
+                bool ownedAgain = AddOwned(product); // the store lists it again after it was missing
+                if (ownedAgain) SaveLedger();
                 ApplySubscription(purchase, isNew: false);
                 Confirm(purchase);
+                if (ownedAgain) Raise(() => OwnershipChanged?.Invoke());
                 Finish(product.Id, IapStatus.Success);
                 return;
             }
@@ -317,6 +351,7 @@ namespace GameCore.Services
             _ledger.Transactions.Add(purchase.TransactionId);
             if (_ledger.Transactions.Count > MaxTransactions) _ledger.Transactions.RemoveAt(0);
             bool newlyOwned = AddOwned(product);
+            if (!purchase.IsRestored) _boughtNow.Add(product.Id);
             SaveLedger();
             Confirm(purchase);
             ServicesMonitor.Record(MonitorKind.Iap, purchase.IsRestored ? "Restored" : "Delivered", $"{product.Id} {purchase.TransactionId}");
@@ -368,11 +403,49 @@ namespace GameCore.Services
             return true;
         }
 
+        private void OnOwnedFetched(IReadOnlyList<string> listed) => ServicesMainThread.Post(() =>
+        {
+            if (listed == null || _lifetime.IsCancellationRequested) return;
+            bool countThisLaunch = !_ownedChecked;
+            _ownedChecked = true;
+            var found = new HashSet<string>(listed, StringComparer.Ordinal);
+            bool changed = false, lost = false;
+            for (int i = 0; i < _products.Count; i++)
+            {
+                IapProduct product = _products[i];
+                if (product == null || product.Type != IapProductType.NonConsumable || !_ledger.Owned.Contains(product.Id)) continue;
+                string id = product.Id;
+                if (found.Contains(product.StoreId) || _boughtNow.Contains(id)) // the list may be older than the purchase
+                {
+                    changed |= _ledger.Missing.RemoveAll(m => m == id) > 0;
+                    continue;
+                }
+                if (!countThisLaunch) continue;
+                changed = true;
+                if (!MissedTooOften(id)) continue;
+                _ledger.Owned.Remove(id);
+                lost = true;
+                ServicesMonitor.Record(MonitorKind.Iap, "No longer owned", id);
+            }
+            if (changed) SaveLedger();
+            if (lost) Raise(() => OwnershipChanged?.Invoke());
+        });
+
+        private bool MissedTooOften(string productId)
+        {
+            _ledger.Missing.Add(productId);
+            if (_ledger.Missing.FindAll(m => m == productId).Count < LaunchesUntilRefunded) return false;
+            _ledger.Missing.RemoveAll(m => m == productId);
+            return true;
+        }
+
         // --------------------------------------------------------------------------------------------- subscriptions
 
         private void OnSubscriptionsFetched(IReadOnlyList<IapSubscription> active) => ServicesMainThread.Post(() =>
         {
             if (_lifetime.IsCancellationRequested) return;
+            bool countThisLaunch = !_subscriptionsChecked;
+            _subscriptionsChecked = true;
             var changed = new List<string>();
             for (int i = 0; i < _products.Count; i++)
             {
@@ -380,10 +453,19 @@ namespace GameCore.Services
                 if (product == null || product.Type != IapProductType.Subscription) continue;
                 if (TryFind(active, product.StoreId, out IapSubscription state))
                 {
+                    _ledger.Missing.RemoveAll(m => m == product.Id);
                     if (_validator != null && !_verified.Contains(product.Id) && FindRecord(product.Id) == null) _unverified[product.Id] = state;
                     else if (Store(product.Id, state)) changed.Add(product.Id);
                 }
-                else if (Forget(product.Id)) changed.Add(product.Id);
+                else
+                {
+                    // Could be an error of the store: the paid period goes on, unless this happens at every launch.
+                    _confirmed.Remove(product.Id);
+                    _unverified.Remove(product.Id);
+                    SubscriptionRecord record = FindRecord(product.Id);
+                    if (record == null || (IsActive(record) && !(countThisLaunch && MissedTooOften(product.Id)))) continue;
+                    if (Forget(product.Id)) changed.Add(product.Id);
+                }
             }
             PublishSubscriptions(changed);
         });
@@ -440,6 +522,7 @@ namespace GameCore.Services
         {
             _confirmed.Remove(productId);
             _unverified.Remove(productId);
+            _ledger.Missing.RemoveAll(m => m == productId);
             return _ledger.Subscriptions.RemoveAll(r => r.ProductId == productId) > 0;
         }
 
@@ -576,6 +659,7 @@ namespace GameCore.Services
                 _provider.Purchased -= OnPurchased;
                 _provider.PurchaseFailed -= OnPurchaseFailed;
                 _provider.SubscriptionsFetched -= OnSubscriptionsFetched;
+                if (_provider is IIapOwnership ownership) ownership.OwnedFetched -= OnOwnedFetched;
             }
             _lifetime.Cancel();
         }

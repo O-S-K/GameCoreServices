@@ -617,6 +617,75 @@ namespace GameCore.Services.Tests
             Assert.IsTrue(Create().IsOwned("no_ads"), "kept after a restart");
         }
 
+        private IapService LaunchWith(params string[] owned)
+        {
+            var iap = Create();
+            iap.SetDelivery(Give);
+            _store.SendOwned(owned);
+            _store.SendOwned(owned); // asked twice in one launch counts once
+            return iap;
+        }
+
+        [Test]
+        public void RefundIsNoticedAfterThreeLaunchesInARow()
+        {
+            var iap = Create();
+            iap.SetDelivery(Give);
+            iap.PurchaseAsync("no_ads").Forget();
+            _store.Send("no_ads", "t1");
+            _store.SendOwned(); // a list that is older than the purchase
+            Assert.IsTrue(iap.HasNoAds);
+
+            Assert.IsTrue(LaunchWith().HasNoAds);
+            Assert.IsTrue(LaunchWith().HasNoAds, "could be an error of the store");
+            Assert.IsTrue(LaunchWith("no_ads").HasNoAds, "listed again: counting starts over");
+            Assert.IsTrue(LaunchWith().HasNoAds);
+            Assert.IsTrue(LaunchWith().HasNoAds);
+            Assert.IsTrue(Create().HasNoAds, "no answer of the store changes nothing");
+
+            iap = Create();
+            iap.SetDelivery(Give);
+            int changes = 0;
+            iap.OwnershipChanged += () => changes++;
+            _store.SendOwned();
+            Assert.IsFalse(iap.HasNoAds);
+            Assert.AreEqual(1, changes);
+
+            _store.Send("no_ads", "t1", restored: true);
+            Assert.IsTrue(iap.HasNoAds, "comes back when the store lists it again");
+            Assert.AreEqual(2, changes);
+            Assert.AreEqual(1, _given);
+        }
+
+        [Test]
+        public void StoreThatNeverAnswersDoesNotBlockTheNextPurchase()
+        {
+            var iap = Create();
+            iap.SetDelivery(Give);
+            var first = iap.PurchaseAsync("gems");
+            _clock.Advance(IapService.StoreAnswerSeconds - 1);
+            Assert.IsTrue(iap.IsPurchasing);
+            _clock.Advance(1);
+            Assert.AreEqual(IapStatus.PendingDelivery, first.GetAwaiter().GetResult().Status);
+
+            var second = iap.PurchaseAsync("gems");
+            _clock.Advance(IapService.StoreAnswerSeconds - 1);
+            Assert.AreEqual(UniTaskStatus.Pending, second.Status, "has its own time");
+            _store.Send("com.x.gems", "late");
+            Assert.IsTrue(second.GetAwaiter().GetResult().IsSuccess);
+            Assert.AreEqual(1, _given);
+        }
+
+        [Test]
+        public void FailureWithoutAProductEndsTheCurrentPurchase()
+        {
+            var iap = Create();
+            iap.SetDelivery(Give);
+            var buy = iap.PurchaseAsync("gems");
+            _store.Fail("", IapStatus.NotReady);
+            Assert.AreEqual(IapStatus.NotReady, buy.GetAwaiter().GetResult().Status);
+        }
+
         [Test]
         public void CancelAndUnknownProducts()
         {

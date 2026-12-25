@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+- Callback versions of the calls that take time: `ShowRewarded`, `ShowInterstitial`, `ShowAppOpen`, `Purchase`, `RestorePurchases`, `Buy` (offers), `Rate`,
+  `RequestPermission`, `CheckInternet`, `ShowPrivacyOptions`. They report a short `AdStatus` or `BuyStatus`. The `Async` methods are unchanged.
+- `OnGiveItem`: a clearer name for `SetDelivery`, without the cancellation token. `SetDelivery` still works.
+- Fixed: a refunded permanent product stayed owned forever. Own store adapters can implement `IIapOwnership` to support this.
+- Fixed: an error of Google Play could end a paid subscription until the next launch.
+- Fixed: when the store never answered, every later purchase was refused until the next launch.
+- A purchase without a connection to the store reports `NotReady`.
+
 ## 0.3.0
 - Player numbers as user properties and `IPlayerStats`; install source from AppsFlyer (`IAttributionService`), not yet tried with a real AppsFlyer account.
 - Event routing: choose which events an analytics SDK receives.

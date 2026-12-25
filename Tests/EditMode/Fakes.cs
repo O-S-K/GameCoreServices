@@ -139,7 +139,7 @@ namespace GameCore.Services.Tests
         public void HideView(AdFormat format) => BannersHidden++;
     }
 
-    internal sealed class FakeStore : IIapProvider
+    internal sealed class FakeStore : IIapProvider, IIapOwnership
     {
         public readonly List<string> Confirmed = new();
         public readonly List<string> Started = new();
@@ -163,6 +163,8 @@ namespace GameCore.Services.Tests
         public void SendSubscription(string id, string transaction, IapSubscription? state) =>
             Purchased?.Invoke(new IapPurchase(id, transaction, "r") { Subscription = state });
         public void StartPurchase(string id) => Started.Add(id);
+        public event Action<IReadOnlyList<string>> OwnedFetched;
+        public void SendOwned(params string[] ids) => OwnedFetched?.Invoke(ids);
         public void Confirm(IapPurchase purchase) => Confirmed.Add(purchase.TransactionId);
         public UniTask<bool> RestoreAsync(CancellationToken ct) => UniTask.FromResult(true);
         public void Send(string id, string transaction, bool restored = false) => Purchased?.Invoke(new IapPurchase(id, transaction, "r", restored));

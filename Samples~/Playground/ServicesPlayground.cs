@@ -72,7 +72,7 @@ namespace GameCore.Services.Samples
             _offers.Started += o => Print($"Offer started: {o.Id}");
             _breaks.Countdown += seconds => _countdown = seconds;
             gameObject.AddComponent<ServicesDebugPanel>();
-            _iap.SetDelivery(GiveAsync);
+            _iap.OnGiveItem(GiveAsync);
 
             BootReport report = await root.Resolve<GameServicesBoot>().RunAsync(root.Resolve<IEventBus>(), ct);
             Print(report.ToSummaryString());
@@ -80,7 +80,7 @@ namespace GameCore.Services.Samples
         }
 
         // A real game writes the item and the transaction id to its save here, and returns true once it is on disk.
-        private UniTask<bool> GiveAsync(IapPurchase purchase, CancellationToken ct)
+        private UniTask<bool> GiveAsync(IapPurchase purchase)
         {
             if (_given.Add(purchase.TransactionId) && purchase.Product.Id == "gems_100") _gems += 100;
             return UniTask.FromResult(true);

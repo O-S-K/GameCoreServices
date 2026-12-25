@@ -8,6 +8,7 @@ Package `com.gamecore.services` (namespace `GameCore.Services`). Requires `com.g
   `IOfferService`, `IAdBreakService`, `IExperimentService`, `IRevenueTracker`, `ISessionService`, `IReviewService`, `IAppUpdateService`,
   `INotificationService`, `IConnectivityService`, `IPlayerStats`, `IAttributionService`.
 - Set the player level once, on `IAdsService.PlayerLevel`; offers and the rating prompt read it there. Call `LevelFinished()` after each level.
+- Game code calls the callback methods in `Runtime/ServicesCallbacks.cs` (`ShowRewarded`, `Purchase`...); use the `Async` ones for the full result.
 - Never call an SDK from game code. Write or extend an adapter (`IAdsProvider`, `IIapProvider`, `IConsentProvider`, `IAnalyticsProvider`,
   `IRemoteConfigProvider`, `ICrashProvider`).
 
@@ -28,7 +29,7 @@ Package `com.gamecore.services` (namespace `GameCore.Services`). Requires `com.g
 - Never shrink or hide a close button, or make an ad clickable by force. Networks treat it as invalid traffic.
 - Never turn on `RewardWithInterstitial` or invent an original price for an offer.
 - Give a rewarded item only when `AdResult.Rewarded` is true.
-- Call `IIapService.SetDelivery` after the player's save is loaded. Return true only after the save was written, and store
+- Call `iap.OnGiveItem` (a shorter `SetDelivery`) after the player's save is loaded. Return true only after the save was written, and store
   `TransactionId` in that same save.
 - Never start an SDK before consent. Do not add a second startup path next to `GameServicesBoot`.
 - Do not set `Time.timeScale` or `AudioListener.pause` around ads; `AdPauseHandler` restores the previous state.

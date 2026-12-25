@@ -18,7 +18,7 @@ namespace GameCore.Services.UnityIap
             container.RegisterSingleton<IIapProvider>(_ => new UnityIapProvider());
     }
 
-    internal sealed class UnityIapProvider : IIapProvider, IDisposable
+    internal sealed class UnityIapProvider : IIapProvider, IIapOwnership, IDisposable
     {
         // Waiting for the store to confirm: the order object is needed again in Confirm.
         private readonly Dictionary<string, PendingOrder> _pending = new(StringComparer.Ordinal);
@@ -29,6 +29,7 @@ namespace GameCore.Services.UnityIap
         public event Action<IapPurchase> Purchased;
         public event Action<string, IapStatus, string> PurchaseFailed;
         public event Action<IReadOnlyList<IapSubscription>> SubscriptionsFetched;
+        public event Action<IReadOnlyList<string>> OwnedFetched;
 
         public async UniTask InitializeAsync(IReadOnlyList<IapProduct> products, CancellationToken ct)
         {
@@ -152,6 +153,9 @@ namespace GameCore.Services.UnityIap
                 subscriptions.Add(SubscriptionOf(order) ?? new IapSubscription(ProductId(order), DateTime.MinValue));
             }
             SubscriptionsFetched?.Invoke(subscriptions);
+
+            List<string> listed = orders.ConfirmedOrders.Cast<Order>().Concat(orders.PendingOrders).Select(ProductId).ToList();
+            if (!listed.Contains("")) OwnedFetched?.Invoke(listed); // an unreadable order could be the product that seems to be missing
         }
 
         private static SubscriptionInfo InfoOf(Order order)
@@ -191,7 +195,12 @@ namespace GameCore.Services.UnityIap
             Debug.LogWarning($"[GameCore.Services] Earlier purchases could not be loaded: {failure.Message}");
 
         private void OnFailed(FailedOrder order) => PurchaseFailed?.Invoke(ProductId(order),
-            order.FailureReason == PurchaseFailureReason.UserCancelled ? IapStatus.Cancelled : IapStatus.Failed,
+            order.FailureReason switch
+            {
+                PurchaseFailureReason.UserCancelled => IapStatus.Cancelled,
+                PurchaseFailureReason.StoreNotConnected or PurchaseFailureReason.PurchasingUnavailable => IapStatus.NotReady,
+                _ => IapStatus.Failed
+            },
             $"{order.FailureReason}: {order.Details}");
 
         private void OnDeferred(DeferredOrder order) => PurchaseFailed?.Invoke(ProductId(order), IapStatus.Deferred, "Waiting for payment or approval.");

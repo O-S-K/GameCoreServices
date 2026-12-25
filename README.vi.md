@@ -24,7 +24,7 @@ Code game chỉ gọi một bộ interface; mỗi SDK nằm sau một adapter nh
 protected override async UniTask OnBootCompletedAsync(IServiceScope root, CancellationToken ct)
 {
     // Load save của người chơi trước, rồi mới khai báo cách trao vật phẩm đã mua.
-    Core.Get<IIapService>().SetDelivery(GiveItemAsync);
+    Core.Get<IIapService>().OnGiveItem(GiveItemAsync);
 
     var pipeline = new AsyncBootPipeline(Core.Events, Core.Log);
     Core.Get<GameServicesBoot>().AddTo(pipeline);
@@ -56,13 +56,26 @@ var ads = Core.Get<IAdsService>();
 ads.PlayerLevel = level;
 
 reviveButton.interactable = ads.CanShow(AdFormat.Rewarded, "revive_player");
-AdResult result = await ads.ShowRewardedAsync("revive_player");
-if (result.Rewarded) Revive();
+ads.ShowRewarded("revive_player", status =>
+{
+    if (status == AdStatus.Rewarded) Revive();
+    else if (status == AdStatus.NotReady) ShowToast("Chưa có quảng cáo, thử lại sau");
+});
 
-await ads.ShowInterstitialAsync("level_end"); // bị luật chặn thì trả về ngay; xem result.BlockReason
+ads.ShowInterstitial("level_end", _ => LoadNextLevel()); // status nào cũng đi tiếp
 ```
 
-- **App open:** ở màn hình loading, `if (await ads.WaitUntilReadyAsync(AdFormat.AppOpen, "app_start", 4f)) await ads.ShowAppOpenAsync("app_start");`.
+| `AdStatus` | Nghĩa |
+|---|---|
+| `Rewarded` | Đã xem hết: trao thưởng |
+| `Closed` | Đã hiện và đã đóng, không có thưởng |
+| `NotReady` | Chưa tải xong hoặc bị luật chặn; `ads.GetBlockReason` cho biết lý do |
+| `Failed` | Quảng cáo không mở được |
+
+- Callback chạy đúng một lần trên main thread. Các dòng nằm sau lệnh gọi không chờ callback. Nếu object có thể bị hủy trong lúc chờ, bắt đầu bằng `if (this == null) return;`.
+- Hàm callback nào cũng có bản `Async` để dùng với `await` và nhận kết quả đầy đủ, ví dụ `ShowRewardedAsync`.
+
+- **App open:** ở màn hình loading, `ads.ShowAppOpen("app_start", 4f, _ => EnterGame());`.
   Bật *App Open On Resume* để hiện khi người chơi quay lại game. Không hiện sau quảng cáo, cửa sổ thanh toán hoặc form consent;
   đặt `HoldAppOpenOnResume` khi game mở bảng chia sẻ hoặc trình duyệt.
 - **Banner, MREC, native:** `ads.ShowView(AdFormat.Native, "shop", AdViewLayout.Over(slot))` và `ads.HideView(AdFormat.Native)`. Tự thử lại
@@ -94,29 +107,39 @@ quảng cáo tìm được người chơi có giá trị như vậy. Chỉ tính
 ## Mua hàng trong game
 
 ```csharp
-async UniTask<bool> GiveItemAsync(IapPurchase purchase, CancellationToken ct)
+async UniTask<bool> GiveItemAsync(IapPurchase purchase)
 {
     if (save.Transactions.Contains(purchase.TransactionId)) return true; // đã trao rồi
     if (purchase.Product.Id == "gems_100") save.Gems += 100;
     save.Transactions.Add(purchase.TransactionId);
-    return await Core.Storage.SaveAsync("profile", save, ct: ct);          // chỉ true khi đã ghi xuống đĩa
+    return await Core.Storage.SaveAsync("profile", save);   // chỉ true khi đã ghi xuống đĩa
 }
 
-IapResult result = await Core.Get<IIapService>().PurchaseAsync("gems_100");
+Core.Get<IIapService>().Purchase("gems_100", status =>            // chỉ để hiện thông báo
+{
+    if (status == BuyStatus.Success) RefreshGems();
+    else if (status == BuyStatus.Pending) ShowToast("Đang xử lý, vật phẩm sẽ được trao sau");
+    else if (status == BuyStatus.NotReady) ShowToast("Không kết nối được cửa hàng");
+    else if (status == BuyStatus.Failed) ShowToast("Mua không thành công");
+});
 ```
+
+`BuyStatus`: `Success`, `Pending` (trao sau qua `OnGiveItem`), `Cancelled`, `NotReady` (không kết nối được store), `Failed`.
 
 - Chỉ xác nhận với store sau khi hàm của bạn trả về true. Nếu game crash, giao dịch quay lại ở lần mở sau.
 - **Lưu mã giao dịch trong cùng file save với vật phẩm** như trên. Việc này chặn nốt trường hợp game bị tắt ngay sau khi save.
 - **Kiểm biên lai:** thêm adapter *Receipt Server* với địa chỉ server của bạn. Có sẵn mẫu Cloudflare Worker cho Google Play và App Store ở
   [Docs~/receipt-server](Docs~/receipt-server/README.md); mẫu này chưa thử với store thật. Server không trả lời thì giao dịch chờ và được kiểm lại sau.
 - Sản phẩm đánh dấu *Removes Ads* sẽ tắt interstitial và banner khi còn sở hữu hoặc còn hạn thuê bao, giữ lại rewarded.
+- **Hoàn tiền:** sản phẩm vĩnh viễn như `no_ads` bị thu lại khi store không liệt kê nó trong ba lần mở game liên tiếp, vì lỗi của Google Play có thể trông như danh sách rỗng. Khi đó có event `OwnershipChanged`; hãy mở khoá các món này bằng `IsOwned`, đừng chỉ dựa vào save của game.
+- Nếu store không trả lời, sau hai phút `Purchase` báo `Pending` và người chơi mua lại được. Giao dịch đến muộn vẫn được trao.
 
 ### Gói thuê bao
 ```csharp
 if (iap.TryGetSubscription("vip", out IapSubscription vip)) Show(vip.ExpiresAtUtc, vip.IsFreeTrial, vip.IsCancelled);
 iap.SubscriptionChanged += id => RefreshVip(iap.IsSubscribed(id));
 ```
-Cho quyền lợi khi `IsSubscribed` là true, đừng cho trong hàm trao vật phẩm. Khi mất mạng, gói vẫn có hiệu lực tới ngày hết hạn cộng thêm một ngày.
+Cho quyền lợi khi `IsSubscribed` là true, đừng cho trong hàm trao vật phẩm. Khi không hỏi được store hoặc store không liệt kê gói, gói vẫn có hiệu lực tới ngày hết hạn cộng thêm một ngày. Gói kết thúc sớm hơn nếu thiếu trong ba lần mở game liên tiếp, ví dụ sau khi hoàn tiền.
 Trên Google Play, ngày hết hạn được ước tính trên máy; cần chính xác thì dùng server kiểm biên lai.
 
 ### Ưu đãi có thời hạn
@@ -124,7 +147,7 @@ Trên Google Play, ngày hết hạn được ước tính trên máy; cần ch�
 var offers = Core.Get<IOfferService>();
 if (offers.TryGetPrices("starter", out OfferPrices p))
     Show(p.Price.PriceText, p.HasDiscount ? p.Original.PriceText : "", p.DiscountPercent, offers.GetTimeLeft("starter"));
-await offers.BuyAsync("starter");
+offers.Buy("starter", status => { if (status == BuyStatus.Success) CloseOffer(); });
 ```
 Ưu đãi bắt đầu ở một level hoặc bằng `TryStart`, tự kết thúc và quay lại sau một thời gian. Giá gạch ngang là giá của một sản phẩm khác đang
 bán thật trên store, nên mức giảm không bao giờ là số bịa. Chỉnh lùi giờ máy không kéo dài được ưu đãi.
@@ -132,12 +155,13 @@ bán thật trên store, nên mức giảm không bao giờ là số bịa. Ch�
 ## Vận hành
 
 ```csharp
-await Core.Get<IReviewService>().RequestAsync("level_10_won");          // chỉ hỏi khi luật cho phép
+Core.Get<IReviewService>().Rate("level_10_won");                        // chỉ hỏi khi luật cho phép
 
 var update = Core.Get<IAppUpdateService>();
 if (update.ShouldPrompt) ShowUpdatePopup(canClose: update.State != AppUpdateState.Required);
 
-await Core.Get<INotificationService>().RequestPermissionAsync();        // hãy giải thích lợi ích trước
+Core.Get<INotificationService>().RequestPermission(allowed => toggle.isOn = allowed); // hãy giải thích lợi ích trước
+Core.Get<IConnectivityService>().CheckInternet(online => offlineIcon.SetActive(!online));
 Core.Get<IConnectivityService>().Changed += online => offlineIcon.SetActive(!online);
 int day = Core.Get<ISessionService>().DaysSinceInstall;
 ```

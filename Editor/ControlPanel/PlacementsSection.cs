@@ -37,9 +37,9 @@ namespace GameCore.Services.Editor
 
         internal static string Snippet(AdFormat format, string id) => format switch
         {
-            AdFormat.Rewarded => $"AdResult result = await Core.Get<IAdsService>().ShowRewardedAsync(\"{id}\");\nif (result.Rewarded) GiveReward();",
-            AdFormat.Interstitial => $"await Core.Get<IAdsService>().ShowInterstitialAsync(\"{id}\");",
-            AdFormat.AppOpen => $"var ads = Core.Get<IAdsService>();\nif (await ads.WaitUntilReadyAsync(AdFormat.AppOpen, \"{id}\", 4f))\n    await ads.ShowAppOpenAsync(\"{id}\");",
+            AdFormat.Rewarded => $"Core.Get<IAdsService>().ShowRewarded(\"{id}\", status =>\n{{\n    if (status == AdStatus.Rewarded) GiveReward();\n}});",
+            AdFormat.Interstitial => $"Core.Get<IAdsService>().ShowInterstitial(\"{id}\", _ => Continue());",
+            AdFormat.AppOpen => $"Core.Get<IAdsService>().ShowAppOpen(\"{id}\", 4f, _ => EnterGame());",
             _ => $"Core.Get<IAdsService>().ShowView(AdFormat.{format}, \"{id}\");\nCore.Get<IAdsService>().HideView(AdFormat.{format});"
         };
     }
@@ -81,7 +81,7 @@ namespace GameCore.Services.Editor
         protected override string CodeSnippet(SerializedProperty item)
         {
             string id = item.FindPropertyRelative("Id").stringValue;
-            return $"var iap = Core.Get<IIapService>();\nif (iap.TryGetPrice(\"{id}\", out IapPrice price)) priceLabel.text = price.PriceText;\nIapResult result = await iap.PurchaseAsync(\"{id}\");";
+            return $"var iap = Core.Get<IIapService>();\nif (iap.TryGetPrice(\"{id}\", out IapPrice price)) priceLabel.text = price.PriceText;\niap.Purchase(\"{id}\", status => ShowMessage(status)); // the item is given in OnGiveItem";
         }
     }
 }
